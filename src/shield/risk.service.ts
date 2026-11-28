@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { hashId, normalizeMsisdn } from '../common/phone';
 import { ContextService } from './context.service';
 import { ShieldAction } from './entities';
-import { IntelService } from './intel.service';
+import { NumbersService } from '../v1/numbers.service';
 import { defaultBlockOptIn, MESSAGES, officialSenders, RISK } from './risk.config';
 import { analyzeText } from './sms-analyzer';
 
@@ -47,7 +47,7 @@ const daysSince = (iso: unknown): number | undefined => {
 export class RiskService {
   constructor(
     private readonly ctx: ContextService,
-    private readonly intel: IntelService,
+    private readonly intel: NumbersService,
   ) {}
 
   /** Risk carried by the phone line itself: brand-new SIM, contacting many people. */
@@ -83,7 +83,7 @@ export class RiskService {
 
     const w = RISK.call.weights;
     const s = new Score();
-    const level = this.intel.worstLevel(d.from);
+    const level = this.intel.plugInLevel(d.from);
     if (level === 'blocked') {
       const optIn = this.ctx.blockOptInFor(calleeHash) ?? defaultBlockOptIn();
       this.remember(calleeHash, callerHash, 'call', history, true);
@@ -127,7 +127,7 @@ export class RiskService {
     const senderId = normalizeMsisdn(d.from);
     const official = !!senderId && officialSenders().includes(senderId);
 
-    const level = official ? null : this.intel.worstLevel(d.from);
+    const level = official ? null : this.intel.plugInLevel(d.from);
     if (level === 'blocked') {
       this.remember(recipientHash, senderHash, 'text', history, true);
       return { action: 'reject', score: 100, reasons: ['sender is a confirmed scam number'] };
@@ -149,7 +149,6 @@ export class RiskService {
         businessScam = true;
       }
       for (const ask of a.scamAsks) s.add(w.ask[ask] ?? 0, `scam ask: ${ask.replace('_', ' ')}`);
-      for (const h of await this.intel.patternHits(text)) s.add(w.patternHit, `matches learned pattern ${h}`);
       businessScam ||= a.scamAsks.some((x) => x !== 'urgency');
     }
 
@@ -174,7 +173,7 @@ export class RiskService {
     const w = RISK.payment.weights;
     const s = new Score();
 
-    const level = this.intel.worstLevel(msisdnOf(payee));
+    const level = this.intel.plugInLevel(msisdnOf(payee));
     if (level === 'blocked') {
       return { action: 'reject', score: 100, reasons: ['payee is a confirmed scam number/wallet'], message: MESSAGES.paymentBlocked };
     }
@@ -256,7 +255,7 @@ export class RiskService {
 
     if (this.ctx.isTrusted(payerHash, payeeHash)) return { action: 'allow', score: 0, reasons: ['trusted relationship'] };
 
-    const level = this.intel.worstLevel(msisdnOf(d.payee));
+    const level = this.intel.plugInLevel(msisdnOf(d.payee));
     if (level === 'blocked') return { action: 'reject', score: 100, reasons: ['receiving wallet is a confirmed scam wallet'], message: MESSAGES.receiveBlocked };
     if (level === 'flagged') s.add(w.payeeFlagged, 'receiving wallet has been reported for scams');
 
@@ -288,7 +287,7 @@ export class RiskService {
     const w = RISK.request.weights;
     const s = new Score();
 
-    const level = this.intel.worstLevel(msisdnOf(requester));
+    const level = this.intel.plugInLevel(msisdnOf(requester));
     if (level === 'blocked') return { action: 'reject', score: 100, reasons: ['requester is a confirmed scam number/wallet'], message: MESSAGES.requestBlocked };
     if (level === 'flagged') s.add(w.requesterFlagged, 'requester has been reported for scams');
     if (this.ctx.isTrusted(customerHash, requesterHash)) s.add(w.trustedPair, 'customer marked this requester as trusted');

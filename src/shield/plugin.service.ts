@@ -4,7 +4,7 @@ import { Repository } from 'typeorm';
 import { hashId } from '../common/phone';
 import { ContextService } from './context.service';
 import { Decision, DecisionOutcome } from './entities';
-import { IntelService } from './intel.service';
+import { NumbersService } from '../v1/numbers.service';
 import { RiskService, Verdict } from './risk.service';
 
 /**
@@ -54,7 +54,7 @@ export class PluginService {
   constructor(
     private readonly risk: RiskService,
     private readonly ctx: ContextService,
-    private readonly intel: IntelService,
+    private readonly intel: NumbersService,
     @InjectRepository(Decision) private readonly decisions: Repository<Decision>,
   ) {}
 
@@ -145,20 +145,13 @@ export class PluginService {
 
       case 'payment.cancelled_after_warning': {
         void this.setOutcome(data, 'cancelled_after_warning');
-        // The customer heeded our warning: one report against the payee, so the next
-        // customer this number targets starts with extra risk. Three such customers confirm it.
+        // The customer heeded our warning: counts as one report against the payee
+        // on the shared fraud list (each payer is one distinct reporter).
         const payee = data.payee?.msisdn;
         const payer = data.payer?.msisdn;
         if (payee && payer) {
           this.intel
-            .submitReport({
-              number: String(payee),
-              reason: 'other',
-              source: 'sandbox',
-              signals: data.payer?.onCallWith ? ['call'] : [],
-              deviceHash: this.intel.reporterHash(payer),
-              scamType: 'cancelled_after_warning',
-            })
+            .reportFromNetwork(payee, `payer:${hashId(payer)}`, 'USER_CONFIRMED', institution)
             .catch((e) => this.log.error(`Report from cancellation failed: ${e.message}`));
         }
         break;
@@ -166,18 +159,12 @@ export class PluginService {
 
       case 'complaint.opened': {
         void this.setOutcome(data, 'complaint');
-        // A complaint lodged with customer care counts as a report against the counterparty.
+        // A complaint lodged with customer care counts as a MANUAL report against the counterparty.
         const against = data.payee?.msisdn ?? data.against?.msisdn ?? data.against ?? data.reportedNumber;
+        const complainant = data.payer?.msisdn ?? data.msisdn ?? data.complainant;
         if (against) {
           this.intel
-            .submitReport({
-              number: String(against),
-              reason: 'other',
-              source: 'provider',
-              deviceHash: this.intel.reporterHash(data.payer?.msisdn ?? data.msisdn ?? data.complainant ?? institution),
-              scamType: data.scamType ?? data.category ?? 'provider_complaint',
-              note: data.description ?? data.details ?? null,
-            })
+            .reportFromNetwork(against, `complainant:${hashId(complainant ?? institution ?? 'unknown')}`, 'MANUAL', institution)
             .catch((e) => this.log.error(`Report from complaint failed: ${e.message}`));
         }
         break;

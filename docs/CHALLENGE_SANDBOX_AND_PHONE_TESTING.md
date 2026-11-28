@@ -117,8 +117,8 @@ teammate's phone.
 | 2 | **Wrong-transfer scam.** From A: text B ("I sent you money by mistake"), then **call** B. While the call is on, B dials `*170#` and sends money to A. | Warning on the call screen and/or a label on the text if A looks like a fraud line. When B opens MoMo or pays during the call: *"Is someone on the phone telling you to do this?"* with **1) Continue 2) Cancel**. | Stranger on the call + paying that caller + first payment = risky combination. |
 | 3 | **Cancel after the warning.** In scenario 2, choose **Cancel**. | The payment doesn't go. | The network tells us B cancelled, and A is **reported** on the shared list (see it in the dashboard). |
 | 4 | **"Approve to receive" (RTP).** A, as a business or agent, sends B a request to pay. B checks the approvals menu (MTN: `*170#` → 4 *Allow Cash Out*; Telecel/AT: `*110#` → My Wallet → My Approvals). | A request from a new personal wallet during a call, or with "refund"/"receive" wording, is **blocked** before it reaches B. A known shop's request goes through. | `payment.request` only accepts allow or reject, so risky requests are stopped. |
-| 5 | **Confirmed scam number.** Report A from 3 different device IDs (`POST /app/reports`, see [USAGE_AND_TESTING.md](USAGE_AND_TESTING.md#22-android-app)). Then A calls B, or B tries to pay A. | The call is **rejected**, or the payment is **stopped** with a message. | Confirmed numbers are blocked on every network. |
-| 6 | **Read our side.** On the laptop, sign in at <https://nomo-backend-9bcg.onrender.com/docs> and open `GET /dashboard/network/decisions`. | Each answer we gave, with its score and every reason ("+20 on a call with someone they have no history with", …). | Explainable decisions, for judges and reviewers. |
+| 5 | **Confirmed scam number.** Make A confirmed (3 different devices report it: `POST /v1/reports`, or `POST /v1/demo/simulate-reports` from the dashboard). Then A calls B, or B tries to pay A. | The call is **rejected**, or the payment is **stopped** with a message. | Confirmed numbers are blocked on every network. |
+| 6 | **Read our side.** On the laptop, sign in at <https://nomo-backend-9bcg.onrender.com/docs> and open `GET /v1/network/decisions`. | Each answer we gave, with its score and every reason ("+20 on a call with someone they have no history with", …). | Explainable decisions, for judges and reviewers. |
 
 > **The new-SIM signals.** Test customers are brand new, so their SIMs are hours old. In real life that's a strong fraud
 > signal, and here it can make a test customer look riskier. Expect more warnings between brand-new test customers than
@@ -152,8 +152,8 @@ alongside. Read **Fraud console → Fraud API results**. These are the numbers t
 | --- | --- |
 | Read SMS, see calls, end a call, reject calls from confirmed numbers, all **offline** (Android) | Run on **iPhone**: iOS doesn't let apps read SMS or end calls |
 | Notice that a code, prompt or transaction arrived during a call, without reading or storing the code | Send message text, PINs, codes or the user's number to the backend: never, by design |
-| Download the hashed fraud list and the tactic library; send reports, unblocks, tactics and counts | See USSD prompts without the optional accessibility permission |
-| Be demonstrated against our live backend (`/app/*` endpoints) | Be demonstrated on the **sandbox web phone**: that's a browser page, so our Android app can't read its SMS or calls. Demo the app on a real Android test phone with consenting testers, or show its backend side through the API. |
+| Download the sync snapshot (hashed lists, tactics, adjustments); send responses, reports, unblocks, outcomes, alerts and tactic reports | See USSD prompts without the optional accessibility permission |
+| Be demonstrated against our live backend (`/v1/*` device endpoints) | Be demonstrated on the **sandbox web phone**: that's a browser page, so our Android app can't read its SMS or calls. Demo the app on a real Android test phone with consenting testers, or show its backend side through the API. |
 
 ### The backend (deployed)
 
@@ -169,5 +169,5 @@ alongside. Read **Fraud console → Fraud API results**. These are the numbers t
 
 1. **The problem (20 s).** "The PIN is safe; the person is the weak point. Most losses happen at authorisation, while a scammer is on the phone."
 2. **Live on a phone (60 s).** On your phone (customer B), take a call from A, open `*170#`, and send to A. The question appears: *"Is someone on the phone telling you to do this?"* Press **Cancel**. Show A is now *reported* in the dashboard, then pay a known contact with no friction.
-3. **Why it decided (20 s).** Show the decision with its reasons in `/dashboard/network/decisions`.
+3. **Why it decided (20 s).** Show the decision with its reasons in `GET /v1/network/decisions`.
 4. **At scale (20 s).** Show the Fraud console results: stopped, held before cash-out, honest activity stopped by mistake.

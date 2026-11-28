@@ -1,218 +1,282 @@
 # Database schema
 
-PostgreSQL (Neon). Tables are created from the TypeORM entities in
-[`src/shield/entities.ts`](../src/shield/entities.ts) when `DB_SYNCHRONIZE=true`.
+PostgreSQL (Neon). Every table lives in the Postgres schema `mfs` (set with `DB_SCHEMA`). Tables are created from the
+TypeORM entities on start when `DB_SYNCHRONIZE=true`:
 
-The diagram renders on GitHub. Solid lines are foreign keys; dotted lines are logical links
-(stored ids without a database constraint).
+- [`src/v1/entities.ts`](../src/v1/entities.ts) holds the Demo Build Specification tables (Part C2);
+- [`src/shield/entities.ts`](../src/shield/entities.ts) holds the network plug-in tables.
+
+Column names are snake_case, exactly as in Part C2. Additions beyond C2 are marked *(added)*.
+
+The spec tables have **no database foreign keys** (Part C2 lists none). Links are by value (`number`, `device_id`,
+`signature`, `tactic_id`), which keeps writes fast and lets a report arrive before its number row exists. The diagram
+shows these logical links as dotted lines. GitHub renders it.
 
 ```mermaid
 erDiagram
-    fraud_numbers ||--o{ reports : "is reported by"
-    fraud_numbers ||--o{ unblocks : "is disputed by"
-    fraud_numbers ||--o{ appeals : "is appealed by"
-    fraud_numbers ||--o{ status_changes : "has history"
-    tactics ||--o{ tactic_reports : "groups"
-    dashboard_users ||..o{ audit_log : "acts in"
-    dashboard_users ||..o{ status_changes : "decides"
-    dashboard_users ||..o{ appeals : "decides"
-    dashboard_users ||..o{ tactics : "reviews"
-    tactics ||..o{ device_events : "fired / false alarm"
+    devices ||..o{ reports : "device_id"
+    devices ||..o{ unblocks : "device_id"
+    devices ||..o{ responses : "device_id"
+    devices ||..o{ outcomes : "device_id"
+    devices ||..o{ alerts : "device_id"
+    devices ||..o{ tactic_reports : "device_id"
+    devices ||..o{ correction_votes : "device_id"
+    numbers ||..o{ reports : "number"
+    numbers ||..o{ unblocks : "number"
+    numbers ||..o{ number_history : "number"
+    numbers ||..o{ appeals : "number"
+    outcomes ||..o| correction_votes : "outcome_id"
+    correction_votes }o..o| corrections : "signature + reason"
+    corrections }o..|| sequence_adjustments : "signature"
+    tactic_reports }o..o| tactic_candidates : "group_key"
+    outcomes }o..o| tactic_candidates : "signature (MISSED_SCAM)"
+    tactic_candidates ||..o| tactics : "approve"
+    tactics ||..o{ responses : "tactic_id"
+    users ||..o{ audit_log : "user_email"
 
-    fraud_numbers {
-        uuid id PK
-        varchar kind "number | wallet"
-        varchar value "233XXXXXXXXX (dashboard only)"
-        varchar listHash "sha256(salt:value), sent to phones"
-        varchar status "reported | confirmed | under_review | cleared"
-        int reporters30d "distinct phones, 30 days"
-        int reporters90d "distinct phones, 90 days"
-        int totalReports
-        int unblockCount "distinct phones"
-        jsonb reasons "reason -> count"
-        jsonb signals "sms/call/code/prompt -> count"
-        bool reviewLocked "reviewer decision holds"
-        timestamptz countSince "ignore older reports (after clear)"
-        text statusReason
-        timestamptz firstReportedAt
-        timestamptz lastReportedAt
-        timestamptz confirmedAt
-        timestamptz createdAt
-        timestamptz updatedAt
+    devices {
+        uuid device_id PK
+        varchar token_hash UK "SHA-256 of the device token"
+        varchar app_version
+        varchar language "en tw ee gaa ha"
+        varchar provider "MTN TELECEL AIRTELTIGO"
+        bool is_fake "demo/seed devices"
+        timestamptz created_at
     }
-
-    reports {
-        uuid id PK
-        uuid numberId FK
-        varchar deviceHash "HMAC of anonymous app ID"
-        varchar reason "fake_alert | asked_code | fake_prize_loan | posed_staff | other"
-        varchar source "detection | manual | auto_24h | provider | sandbox"
-        jsonb signals "sms, call, code, prompt"
-        varchar scamType "network/provider reports"
-        text note "scrubbed; providers only"
-        timestamptz reportedAt "when it happened on the phone"
-        timestamptz createdAt
+    numbers {
+        varchar number PK "E.164 +233XXXXXXXXX"
+        varchar number_hash UK "sha256(pepper:number)"
+        varchar status "REPORTED CONFIRMED UNDER_REVIEW CLEARED"
+        varchar previous_status "before an appeal"
+        timestamptz created_at
+        timestamptz updated_at
     }
-
-    unblocks {
+    number_history {
         uuid id PK
-        uuid numberId FK
-        varchar deviceHash "unique per number"
-        timestamptz createdAt
-    }
-
-    appeals {
-        uuid id PK
-        uuid numberId FK
-        varchar contact
-        text explanation
-        varchar status "open | upheld | rejected"
-        text decisionReason
-        varchar decidedById "dashboard user"
-        timestamptz decidedAt
-        timestamptz createdAt
-    }
-
-    status_changes {
-        uuid id PK
-        uuid numberId FK
-        varchar fromStatus
-        varchar toStatus
+        varchar number
+        varchar from_status
+        varchar to_status
+        varchar by "reviewer e-mail or SYSTEM"
         text reason
-        varchar actorId "null = system"
-        varchar actorName
-        timestamptz createdAt
+        timestamptz at
     }
-
-    device_events {
+    reports {
+        uuid report_id PK
+        varchar client_report_id UK
+        uuid device_id
+        varchar number
+        varchar source "USER_CONFIRMED KEPT_BLOCKED MANUAL"
+        varchar reason
+        varchar incident_id
+        varchar signature
+        int score
+        varchar level
+        timestamptz occurred_at
+        timestamptz received_at
+        jsonb result "(added) replayed for duplicates"
+    }
+    unblocks {
+        uuid unblock_id PK
+        varchar client_unblock_id UK
+        uuid device_id
+        varchar number
+        varchar incident_id
+        varchar signature
+        timestamptz occurred_at
+        timestamptz received_at
+        jsonb result "(added)"
+    }
+    responses {
+        uuid response_id PK
+        varchar client_response_id UK
+        uuid device_id
+        varchar incident_id
+        varchar signature
+        jsonb items
+        jsonb modifiers
+        int score
+        varchar level
+        varchar action "VOICE_WARNING ... REJECTED_CONFIRMED"
+        varchar tactic_id
+        timestamptz occurred_at
+        timestamptz received_at
+    }
+    outcomes {
+        uuid outcome_id PK
+        varchar client_outcome_id UK
+        uuid device_id
+        varchar incident_id
+        varchar signature
+        jsonb items
+        jsonb modifiers
+        int score
+        varchar level
+        varchar outcome "REAL_SCAM FALSE_ALARM MISSED_SCAM LIKELY_HONEST"
+        varchar label_source
+        varchar number
+        timestamptz occurred_at
+        timestamptz received_at
+        jsonb result "(added)"
+    }
+    correction_votes {
         uuid id PK
-        varchar deviceHash
-        varchar type "warning_shown | call_ended | call_rejected | number_blocked | number_unblocked | tactic_fired | tactic_false_alarm"
-        varchar tacticId
-        timestamptz occurredAt
-        timestamptz createdAt
+        varchar signature
+        varchar reason "MISSED_SCAM FALSE_ALARM_HIGH FALSE_ALARM_MEDIUM"
+        int delta "+10 -10 -5"
+        uuid device_id
+        uuid outcome_id
+        bool used
+        timestamptz created_at
     }
-
-    tactics {
-        uuid id PK
-        varchar signature UK "step types + key labels + timing"
-        varchar status "collecting | candidate | approved | rejected | disabled"
-        varchar name
-        jsonb messages "language -> warning"
-        jsonb steps "type, labels, maxGapSeconds, points"
-        int reportCount
-        int phones30d
-        int successfulCount
-        int firedCount
-        int falseAlarmCount
-        text reviewNote
-        varchar reviewedById
-        timestamptz reviewedAt
-        timestamptz createdAt
-        timestamptz updatedAt
+    corrections {
+        uuid correction_id PK
+        varchar signature
+        varchar reason
+        int delta
+        int distinct_devices
+        int current_adjustment
+        int proposed_adjustment
+        varchar status "PENDING APPROVED REJECTED"
+        text note
+        varchar decided_by
+        timestamptz decided_at
+        timestamptz created_at
     }
-
+    sequence_adjustments {
+        varchar signature PK
+        int adjustment "-30..+50"
+        timestamptz updated_at
+    }
+    alerts {
+        uuid alert_id PK
+        varchar client_alert_id UK
+        uuid device_id
+        varchar incident_id
+        varchar provider
+        varchar user_wallet_number
+        varchar scam_number
+        varchar signature
+        jsonb items
+        int score
+        varchar level
+        bool involved_auth
+        bool call_in_progress
+        timestamptz occurred_at
+        timestamptz received_at
+    }
     tactic_reports {
         uuid id PK
-        uuid tacticId FK
-        varchar deviceHash
-        varchar kind "stopped | successful | manual"
-        jsonb steps "type, labels, gapSeconds"
-        jsonb context "manual answers"
-        varchar outcome "lost_money | nearly_lost | noticed_in_time"
-        text description "scrubbed"
-        text messageWording "scrubbed"
-        timestamptz createdAt
+        varchar client_tactic_report_id UK
+        uuid device_id
+        varchar start_channel
+        varchar posed_as
+        varchar claim
+        jsonb asked_to
+        varchar happened_to
+        varchar result
+        varchar description "max 500"
+        varchar message_wording "max 500"
+        varchar group_key "channel|posed_as|claim|asked_to"
+        timestamptz occurred_at
+        timestamptz received_at
     }
-
-    dashboard_users {
-        uuid id PK
-        varchar email UK
+    tactic_candidates {
+        uuid candidate_id PK
+        varchar source "TACTIC_REPORTS MISSED_SCAM"
+        varchar group_key
+        varchar summary
+        int distinct_devices
+        jsonb suggested_required_items
+        varchar status "OPEN APPROVED REJECTED"
+        text note
+        varchar decided_by
+        timestamptz decided_at
+        timestamptz created_at
+    }
+    tactics {
+        uuid tactic_id PK
         varchar name
-        varchar role "admin | reviewer | partner"
-        varchar organisation
-        varchar passwordHash "scrypt"
-        bool active
-        timestamptz lastLoginAt
-        timestamptz createdAt
-        timestamptz updatedAt
+        jsonb required_items
+        int bonus "20 or 40"
+        jsonb messages "language -> text"
+        varchar status "ACTIVE INACTIVE"
+        varchar created_by
+        timestamptz created_at
+        timestamptz updated_at
     }
-
+    verified_numbers {
+        varchar number PK
+        varchar number_hash
+        varchar label
+    }
+    appeals {
+        uuid appeal_id PK
+        varchar number
+        varchar contact
+        text message
+        varchar status "OPEN UPHELD REJECTED"
+        text note
+        varchar decided_by
+        timestamptz decided_at
+        timestamptz created_at
+    }
+    users {
+        uuid user_id PK
+        varchar name
+        varchar email UK
+        varchar password_hash "bcrypt"
+        varchar role "ADMIN REVIEWER PARTNER"
+        varchar provider "PARTNER only"
+    }
     audit_log {
         uuid id PK
-        varchar actorId
-        varchar actorEmail
-        varchar action "login | status_change | appeal_decision | export | user_* | tactic_* | ..."
-        varchar targetType
-        varchar targetId
+        timestamptz at
+        varchar user_email
+        varchar action
+        varchar target
         jsonb details
-        varchar ip
-        timestamptz createdAt
     }
-
-    decisions {
-        uuid id PK
-        varchar hook "plug-in point"
-        varchar network "mtn | telecel | at"
-        varchar subjectHash
-        varchar counterpartyHash
-        varchar refId
-        varchar action "allow | warn | delay | reject"
-        int score
-        jsonb reasons
-        float amount
-        varchar outcome
-        timestamptz createdAt
-    }
-
-    pair_history {
-        uuid id PK
-        varchar aHash
-        varchar bHash
-        int payments
-        int calls
-        bool trusted "false alarm feedback"
-        timestamptz updatedAt
-    }
-
-    subscribers {
-        varchar msisdnHash PK
-        float lastKnownBalance
-        timestamptz balanceAt
-        bool blockOptIn
-        timestamptz updatedAt
-    }
-
-    scam_patterns {
-        uuid id PK
-        varchar signature UK
-        varchar scamType
-        varchar channel
-        jsonb features
-        jsonb terms
-        jsonb examples
-        varchar status "candidate | approved | rejected"
-        int reportCount
-        timestamptz reviewedAt
-        timestamptz createdAt
-        timestamptz updatedAt
+    settings {
+        varchar key PK "sync_version, scoring_config"
+        jsonb value
     }
 ```
 
-## Table groups
+## Network plug-in tables (same schema)
 
-| Group | Tables | Written by |
-| --- | --- | --- |
-| Shared fraud list | `fraud_numbers`, `reports`, `unblocks`, `appeals`, `status_changes` | Mobile app, public appeal page, dashboard reviewers, network events |
-| Learned tactics | `tactics`, `tactic_reports` | Mobile app (captures and reports), dashboard reviewers |
-| App telemetry | `device_events` | Mobile app (counts only) |
-| Dashboard | `dashboard_users`, `audit_log` | Dashboard |
-| Network plug-in | `decisions`, `pair_history`, `subscribers`, `scam_patterns` | Network plug-in (sandbox) |
+| Table | Purpose |
+| --- | --- |
+| `plugin_decisions` | Every answer given to MTN / Telecel / AT, with score, reasons and outcome. Customer numbers are HMAC pseudonyms. |
+| `plugin_pair_history` | Durable relationship facts (payments, calls, trusted after a false alarm) between two pseudonymous customers |
+| `plugin_subscribers` | Per-customer preferences, such as opting in to rejecting confirmed scam numbers |
 
-## Privacy by design
+Plug-in reports (a customer cancelling after a warning, or a complaint) are written to `reports` with a deterministic
+pseudonymous `device_id` per customer, so they count towards the same "3 distinct reporters" rule.
 
-- **No personal data from phones.** `deviceHash` is an HMAC of a random app ID. Reports hold only the reported number, a reason, signal types and a time.
-- **Customer numbers in plug-in tables are pseudonymised.** `subjectHash`, `counterpartyHash`, `aHash`, `bHash` and `msisdnHash` are HMACs.
-- **Clear-text numbers live only in `fraud_numbers.value`.** These are the reported scam numbers, and only signed-in dashboard users can see them. Phones get `listHash`.
-- **Free text is scrubbed before it is stored.** This covers phone numbers, e-mails, codes, amounts and names.
-- **Short-term call/text context is held in memory only.** It is kept for about 2 hours and is never written to the database.
+## Indexes
+
+Unique: every `client_*_id`, `devices.token_hash`, `numbers.number_hash`, `users.email`.
+
+Lookup indexes:
+
+- `numbers(status)`
+- `reports(number, occurred_at)`, `reports(device_id)`
+- `unblocks(number, occurred_at)`
+- `responses(signature)`, `responses(tactic_id)`, `responses(received_at)`
+- `outcomes(signature)`, `outcomes(incident_id)`
+- `correction_votes(signature, reason, used)`
+- `corrections(status)`
+- `alerts(received_at)`, `alerts(provider, received_at)`
+- `tactic_reports(group_key, received_at)`
+- `tactic_candidates(status)`, `tactic_candidates(group_key, status)`
+- `tactics(status)`
+- `appeals(status)`, `appeals(number)`
+- `number_history(number, at)`
+- `audit_log(at)`
+
+## Privacy
+
+- Device tokens are stored only as SHA-256 hashes. Dashboard passwords are hashed with bcrypt.
+- Phones receive numbers only as `number_hash`. Full numbers are visible only to signed-in dashboard users.
+- No SMS text, PIN or code is ever accepted by the API. `message_wording` is optional, at most 500 characters, and
+  redacted on the phone before sending.

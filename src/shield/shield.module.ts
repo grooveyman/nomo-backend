@@ -1,21 +1,17 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { AuthModule } from '../auth/auth.module';
-import { AppApiController } from './app-api.controller';
-import { AppealsController } from './appeals.controller';
+import { V1Module } from '../v1/v1.module';
 import { ContextService } from './context.service';
-import { DashboardController } from './dashboard.controller';
-import { DashboardService } from './dashboard.service';
 import { SHIELD_ENTITIES } from './entities';
-import { IntelService } from './intel.service';
+import { NetworkController } from './network.controller';
 import { PluginController } from './plugin.controller';
 import { PluginService } from './plugin.service';
 import { RiskService } from './risk.service';
-import { TacticsService } from './tactics.service';
 
+/** Network plug-in for the hackathon sandbox (POST /plugin). Uses the v1 number registry. */
 @Module({
-  imports: [TypeOrmModule.forFeature(SHIELD_ENTITIES), AuthModule],
-  controllers: [PluginController, AppApiController, AppealsController, DashboardController],
-  providers: [ContextService, IntelService, RiskService, PluginService, DashboardService, TacticsService],
+  imports: [TypeOrmModule.forFeature(SHIELD_ENTITIES), V1Module],
+  controllers: [PluginController, NetworkController],
+  providers: [ContextService, RiskService, PluginService],
 })
 export class ShieldModule {}

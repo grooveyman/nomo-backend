@@ -2,46 +2,50 @@ import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
+import { ErrorShapeFilter, validationExceptionFactory } from './common/errors';
 
 const API_DESCRIPTION = `
-**MoMo Fraud Shield**: spot the scam, warn the user, signal the provider, learn the trick.
-
-Four groups of endpoints, one per client:
+**MoMo Fraud Shield (Nomo)**: backend for the Demo Build Specification (Part A5 API contract, Part A6 server rules).
 
 | Client | Auth | Endpoints |
 | --- | --- | --- |
-| **Android app** | none; anonymous \`deviceId\` in the body | \`/app/*\` |
-| **Public appeal page** | none | \`/appeals\` |
-| **Oversight dashboard** | \`Authorization: Bearer <token>\` from \`POST /auth/login\` | \`/auth/*\`, \`/dashboard/*\` |
-| **Networks (sandbox plug-in)** | optional \`x-plugin-secret\` | \`/plugin\` |
+| Mobile app | \`Authorization: Bearer <device_token>\` from \`POST /v1/devices\` | \`/v1/sync\`, \`/v1/responses\`, \`/v1/reports\`, \`/v1/unblocks\`, \`/v1/outcomes\`, \`/v1/alerts\` (POST), \`/v1/tactic-reports\` |
+| Web dashboard | \`Authorization: Bearer <jwt>\` from \`POST /v1/auth/login\` | everything else under \`/v1\` |
+| Public | none | \`GET /v1/health\`, \`POST /v1/devices\`, \`POST /v1/appeals\`, \`POST /v1/auth/login\` |
+| Networks (sandbox) | optional \`x-plugin-secret\` | \`POST /plugin\` |
 
-**Dashboard roles.** \`admin\`: everything, plus users. \`reviewer\`: view, decide, export, audit log. \`partner\` (telco/CSA): confirmed numbers, overview and export only.
+**Conventions (Part A3):** JSON, UTF-8, snake_case keys; timestamps ISO 8601 UTC with Z; ids are UUID v4; numbers are Ghana E.164 (\`+233241234567\`);
+every client-created record carries a \`client_*_id\` and re-sending it returns the original result with HTTP 200.
+List endpoints take \`page\` (from 1) and \`page_size\` (default 50, max 200) and return \`{ items, total }\`.
 
-**Number statuses.** \`reported\` (1–2 phones) → \`confirmed\` (3+ different phones within 30 days, not disputed) → \`under_review\` (2+ "I know this person" unblocks, an open appeal, or a reviewer) → \`cleared\` (reviewer, appeal upheld, or reports expired after 90 days).
+**Errors:** always \`{ "error": { "code": "INVALID_NUMBER", "message": "…" } }\` with HTTP 400, 401, 403, 404, 409 or 422.
 
-**Privacy.** Phones never send message text, codes, PINs or their own number. Device IDs and customer numbers are stored only as one-way hashes. Phones receive the fraud list hashed.
+**Roles:** ADMIN (everything, audit, demo), REVIEWER (reads + decisions), PARTNER (reads only; alerts for own provider; 403 on writes).
 
-Errors use Nest's standard shape: \`{ "statusCode": 400, "message": ["..."], "error": "Bad Request" }\`.
+The contract file is also served as YAML at **/v1/openapi.yaml**.
 `;
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
-  app.enableCors();
-  app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
+  app.enableCors({ origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',').map((s) => s.trim()) : true, credentials: false });
+  app.useGlobalFilters(new ErrorShapeFilter());
+  app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true, exceptionFactory: validationExceptionFactory }));
 
   const config = new DocumentBuilder()
     .setTitle('MoMo Fraud Shield API')
     .setDescription(API_DESCRIPTION)
     .setVersion('1.0')
-    .addBearerAuth({ type: 'http', scheme: 'bearer', bearerFormat: 'JWT', description: 'Token from POST /auth/login' })
+    .addBearerAuth({ type: 'http', scheme: 'bearer', description: 'device_token from POST /v1/devices' }, 'device')
+    .addBearerAuth({ type: 'http', scheme: 'bearer', bearerFormat: 'JWT', description: 'token from POST /v1/auth/login' }, 'jwt')
     .build();
   const document = SwaggerModule.createDocument(app, config);
   SwaggerModule.setup('docs', app, document, {
-    jsonDocumentUrl: 'docs/openapi.json',
+    jsonDocumentUrl: 'v1/openapi.json',
+    yamlDocumentUrl: 'v1/openapi.yaml',
     customSiteTitle: 'MoMo Fraud Shield API',
     swaggerOptions: { persistAuthorization: true, docExpansion: 'none', tagsSorter: 'alpha' },
   });
 
-  await app.listen(process.env.PORT ?? 3000);
+  await app.listen(process.env.PORT ?? 8080);
 }
 bootstrap();

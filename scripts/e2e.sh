@@ -1,116 +1,138 @@
 #!/usr/bin/env bash
-# MoMo Fraud Shield: end-to-end scenario test.
+# Nomo (MoMo Fraud Shield) backend: end-to-end test of the v1 contract.
 #
-#   BASE_URL=https://nomo-backend-9bcg.onrender.com \
-#   ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD='...' \
-#   bash scripts/e2e.sh
+#   BASE_URL=https://nomo-backend-9bcg.onrender.com bash scripts/e2e.sh
 #
-# Plays the real scenarios from the specification against a running server
-# (mobile app, public appeals, dashboard, and the network plug-in in the
-# sandbox's own envelope format) and prints PASS/FAIL for every check.
-# Uses fresh random numbers each run, so it is safe to repeat.
-# Needs: bash, curl, node.
+# Resets the database to the seed (POST /v1/demo/reset), then checks every
+# "Done means" item of Part C5 plus the device flows, idempotency, appeals,
+# roles and error shapes. Needs: bash, curl, node.
+# WARNING: it resets the demo data on the target server.
 
 set -u
-BASE_URL="${BASE_URL:-http://localhost:3000}"
-ADMIN_EMAIL="${ADMIN_EMAIL:?set ADMIN_EMAIL}"
-ADMIN_PASSWORD="${ADMIN_PASSWORD:?set ADMIN_PASSWORD}"
-
+BASE_URL="${BASE_URL:-http://localhost:8080}"
+ADMIN_EMAIL="${ADMIN_EMAIL:-admin@demo.momoshield}"
+ADMIN_PASSWORD="${ADMIN_PASSWORD:-Admin123!}"
 PASS=0; FAIL=0
-R=$(( (RANDOM % 9000) + 1000 ))$(( (RANDOM % 90) + 10 ))   # 6 random digits for this run
-num() { echo "02$1${R}1"; }                                  # 10-digit test numbers (02X XXXXXX1), unique per run
-SCAMMER=$(num 4); VICTIM=$(num 5); HONEST_A=$(num 6); HONEST_B=$(num 7); RTP=$(num 8); SHOP=$(num 9)
-NEWSIM=$(node -e 'console.log(new Date(Date.now()-86400000).toISOString())')
 
-json() { node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const o=JSON.parse(s);const v=($1);console.log(typeof v==='object'?JSON.stringify(v):v)}catch(e){console.log('PARSE_ERROR '+s.slice(0,200))}})"; }
-post() { curl -s -m 30 -X POST "$BASE_URL$1" -H 'Content-Type: application/json' ${3:+-H "Authorization: Bearer $3"} -d "$2"; }
-get()  { curl -s -m 30 "$BASE_URL$1" ${2:+-H "Authorization: Bearer $2"}; }
-check() { # name, actual, expected
-  if [ "$2" = "$3" ]; then PASS=$((PASS+1)); printf '  \033[32mPASS\033[0m %s\n' "$1"
-  else FAIL=$((FAIL+1)); printf '  \033[31mFAIL\033[0m %s (got "%s", expected "%s")\n' "$1" "$2" "$3"; fi
-}
-plugin() { post /plugin "{\"point\":\"$1\",\"institution\":\"mtn\",\"world\":\"e2e\",\"at\":\"$(date -u +%FT%TZ)\",\"data\":$2}" | json 'o.decision'; }
+json() { node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const o=JSON.parse(s);const v=($1);console.log(typeof v==='object'?JSON.stringify(v):v)}catch(e){console.log('PARSE_ERROR '+s.slice(0,160))}})"; }
+uuid() { node -e "console.log(require('crypto').randomUUID())"; }
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+# req METHOD PATH TOKEN BODY -> prints "<status> <body>"
+req() { curl -s -m 60 -o /tmp/e2e_body -w '%{http_code}' -X "$1" "$BASE_URL$2" -H 'Content-Type: application/json' ${3:+-H "Authorization: Bearer $3"} ${4:+-d "$4"}; echo " $(cat /tmp/e2e_body)"; }
+body() { cut -d' ' -f2-; }
+code() { cut -d' ' -f1; }
+check() { if [ "$2" = "$3" ]; then PASS=$((PASS+1)); printf '  \033[32mPASS\033[0m %s\n' "$1"; else FAIL=$((FAIL+1)); printf '  \033[31mFAIL\033[0m %s (got "%s", expected "%s")\n' "$1" "$2" "$3"; fi; }
 
-echo "MoMo Fraud Shield e2e against $BASE_URL (run $R)"
-echo "Waking the server (a sleeping free Render instance can take ~60 s)..."
-for i in $(seq 1 30); do curl -s -m 10 -o /dev/null "$BASE_URL/" && break; sleep 3; done
+echo "Nomo backend e2e against $BASE_URL"
+for i in $(seq 1 40); do curl -s -m 10 -o /dev/null "$BASE_URL/v1/health" && break; sleep 3; done
 
-echo; echo "0. Health and docs"
-check "GET / answers" "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "$BASE_URL/")" "200"
-check "Swagger JSON is published" "$(get /docs/openapi.json | json "o.info.title")" "MoMo Fraud Shield API"
+echo; echo "0. Health, contract, sign-in, reset"
+check "GET /v1/health ok" "$(req GET /v1/health | body | json 'o.status')" "ok"
+check "GET /v1/openapi.yaml served" "$(curl -s -m 30 "$BASE_URL/v1/openapi.yaml" | head -1)" "openapi: 3.0.0"
+ADMIN=$(req POST /v1/auth/login "" "{\"email\":\"$ADMIN_EMAIL\",\"password\":\"$ADMIN_PASSWORD\"}" | body | json 'o.token')
+check "admin signs in" "$( [ ${#ADMIN} -gt 40 ] && echo yes || echo no)" "yes"
+check "POST /v1/demo/reset" "$(req POST /v1/demo/reset "$ADMIN" '{}' | body | json 'o.ok')" "true"
+ADMIN=$(req POST /v1/auth/login "" "{\"email\":\"$ADMIN_EMAIL\",\"password\":\"$ADMIN_PASSWORD\"}" | body | json 'o.token')
+REVIEWER=$(req POST /v1/auth/login "" '{"email":"reviewer@demo.momoshield","password":"Review123!"}' | body | json 'o.token')
+PARTNER=$(req POST /v1/auth/login "" '{"email":"mtn@demo.momoshield","password":"Partner123!"}' | body | json 'o.token')
+check "reviewer and partner sign in" "$( [ ${#REVIEWER} -gt 40 ] && [ ${#PARTNER} -gt 40 ] && echo yes || echo no)" "yes"
+check "wrong password -> 401 UNAUTHORIZED" "$(req POST /v1/auth/login "" '{"email":"admin@demo.momoshield","password":"nope"}' | body | json 'o.error.code')" "UNAUTHORIZED"
+check "sync_version back to 1 after reset" "$(req GET /v1/health | body | json 'o.sync_version')" "1"
 
-echo; echo "1. Dashboard sign-in"
-TOKEN=$(post /auth/login "{\"email\":\"$ADMIN_EMAIL\",\"password\":\"$ADMIN_PASSWORD\"}" | json 'o.accessToken')
-check "admin can sign in" "$( [ ${#TOKEN} -gt 40 ] && echo yes || echo no)" "yes"
-check "wrong password is refused" "$(post /auth/login "{\"email\":\"$ADMIN_EMAIL\",\"password\":\"wrong-password\"}" | json 'o.statusCode')" "401"
-check "dashboard needs a token" "$(get /dashboard/overview | json 'o.statusCode')" "401"
+echo; echo "1. Seed data (Part C4)"
+check "+233209998887 CONFIRMED" "$(req GET '/v1/numbers/%2B233209998887' "$ADMIN" | body | json 'o.status')" "CONFIRMED"
+check "+233208887776 REPORTED" "$(req GET '/v1/numbers/%2B233208887776' "$ADMIN" | body | json 'o.status')" "REPORTED"
+check "+233207776665 UNDER_REVIEW with an open appeal" "$(req GET '/v1/numbers/%2B233207776665' "$ADMIN" | body | json "o.status+'/'+o.appeals.filter(a=>a.status==='OPEN').length")" "UNDER_REVIEW/1"
+check "seeded OPEN candidate" "$(req GET '/v1/tactic-candidates?status=OPEN' "$ADMIN" | body | json "o.items[0].summary")" "SMS · EMPLOYER · JOB · SEND_MONEY"
+check "stats has 14 days" "$(req GET /v1/stats "$ADMIN" | body | json 'o.daily.length')" "14"
 
-echo; echo "2. Story A/D: three phones report a scam number, it is confirmed and blocked everywhere"
-check "phone 1 report -> reported" "$(post /app/reports "{\"deviceId\":\"e2e-$R-phone-1\",\"number\":\"$SCAMMER\",\"reason\":\"fake_alert\",\"source\":\"detection\",\"signals\":[\"sms\",\"call\",\"prompt\"]}" | json 'o.status')" "reported"
-check "phone 1 again (counts once) -> reported" "$(post /app/reports "{\"deviceId\":\"e2e-$R-phone-1\",\"number\":\"$SCAMMER\",\"reason\":\"asked_code\",\"source\":\"manual\"}" | json 'o.status')" "reported"
-check "phone 2 report -> reported" "$(post /app/reports "{\"deviceId\":\"e2e-$R-phone-2\",\"number\":\"$SCAMMER\",\"reason\":\"fake_alert\",\"source\":\"auto_24h\",\"signals\":[\"sms\",\"call\"]}" | json 'o.status')" "reported"
-check "phone 3 report -> confirmed" "$(post /app/reports "{\"deviceId\":\"e2e-$R-phone-3\",\"number\":\"$SCAMMER\",\"reason\":\"fake_alert\",\"source\":\"detection\",\"signals\":[\"sms\",\"call\",\"code\"]}" | json 'o.status')" "confirmed"
-SALT=$(get /app/config | json 'o.listHashSalt')
-NORM="233${SCAMMER:1}"
-HASH=$(node -e "console.log(require('crypto').createHash('sha256').update('$SALT:$NORM').digest('hex'))")
-check "phones receive it hashed as confirmed" "$(get /app/fraud-list | json "(o.entries.find(e=>e.hash==='$HASH')||{}).status")" "confirmed"
-check "the network rejects its calls (call.connect)" "$(plugin call.connect "{\"from\":\"$SCAMMER\",\"to\":\"$HONEST_A\",\"callsBetweenThemBefore\":0,\"numbersTheCallerHasRungToday\":2}")" "reject"
-check "payments to it are rejected (payment.authorize)" "$(plugin payment.authorize "{\"amount\":50,\"payer\":{\"msisdn\":\"$HONEST_A\",\"balance\":400},\"payee\":{\"msisdn\":\"$SCAMMER\"},\"paymentsToThisPayeeBefore\":0}")" "reject"
+echo; echo "2. Device registration and sync"
+REG=$(req POST /v1/devices "" '{"app_version":"0.1.0","language":"en","provider":"MTN"}')
+check "POST /v1/devices -> 201" "$(echo "$REG" | code)" "201"
+DEV=$(echo "$REG" | body | json 'o.device_token')
+SYNC=$(req GET /v1/sync "$DEV" | body)
+check "sync: version 1, changed" "$(echo "$SYNC" | json "o.version+'/'+o.changed")" "1/true"
+check "sync: seeded confirmed hash listed" "$(echo "$SYNC" | json "o.lists.confirmed.includes(require('crypto').createHash('sha256').update('MFS-DEMO-2026:+233209998887').digest('hex'))")" "true"
+check "sync: verified customer care listed" "$(echo "$SYNC" | json 'o.lists.verified.length')" "1"
+check "sync: scoring_config points" "$(echo "$SYNC" | json 'o.scoring_config.points.ACTION_AUTH_DURING_CALL')" "100"
+check "sync?version=1 -> changed false" "$(req GET '/v1/sync?version=1' "$DEV" | body | json 'o.changed')" "false"
+check "device call without token -> 401" "$(req GET /v1/sync | code)" "401"
 
-echo; echo "3. Wrong-transfer scam inside the network (sandbox plug-in format)"
-check "fake 'money received' text from a brand-new mass-texting SIM -> warn" "$(plugin sms.deliver "{\"from\":\"$RTP\",\"fromType\":\"person\",\"to\":\"$VICTIM\",\"senderSimRegisteredAt\":\"$NEWSIM\",\"numbersTheSenderTextedToday\":40,\"textsBetweenThemBefore\":0}")" "warn"
-check "same number calls, mass-calling new SIM -> warn on call screen" "$(plugin call.connect "{\"from\":\"$RTP\",\"to\":\"$VICTIM\",\"callerSimRegisteredAt\":\"$NEWSIM\",\"callsBetweenThemBefore\":0,\"numbersTheCallerHasRungToday\":35}")" "warn"
-check "victim opens MoMo during that call -> warn" "$(plugin menu.open "{\"msisdn\":\"$VICTIM\",\"onCallWith\":\"$RTP\",\"hasWallet\":true}")" "warn"
-check "victim 'sends it back' to the caller -> delay" "$(plugin payment.authorize "{\"type\":\"p2p\",\"channel\":\"ussd\",\"amount\":500,\"payer\":{\"msisdn\":\"$VICTIM\",\"balance\":520,\"onCallWith\":\"$RTP\",\"lastSimSwapAt\":null,\"paymentsInLast24Hours\":0},\"payee\":{\"msisdn\":\"$RTP\",\"walletType\":\"person\"},\"paymentsToThisPayeeBefore\":0,\"afterDelay\":false}")" "delay"
-check "if it still reaches the payee's network it is held (payment.receive)" "$(plugin payment.receive "{\"amount\":500,\"payer\":{\"msisdn\":\"$VICTIM\"},\"payee\":{\"msisdn\":\"$RTP\",\"walletOpenedAt\":\"$NEWSIM\",\"differentPayersInLast24Hours\":1},\"paymentsFromThisPayerBefore\":0}")" "reject"
-check "'approve this prompt to receive your refund' request -> reject" "$(plugin payment.request "{\"amount\":200,\"message\":\"approve to receive your refund\",\"requester\":{\"msisdn\":\"$RTP\",\"walletType\":\"person\",\"walletOpenedAt\":\"$NEWSIM\"},\"customer\":{\"msisdn\":\"$VICTIM\"},\"customerHasPaidThisRequesterBefore\":false,\"requestsFromThisRequesterToday\":9}")" "reject"
-plugin events "{\"event\":\"payment.cancelled_after_warning\",\"amount\":500,\"payer\":{\"msisdn\":\"$VICTIM\",\"onCallWith\":\"$RTP\"},\"payee\":{\"msisdn\":\"$RTP\"}}" >/dev/null
-sleep 2
-check "victim cancelling after the warning reports the payee" "$(get "/dashboard/numbers?search=${RTP:1}" "$TOKEN" | json "(o.items[0]||{}).status")" "reported"
+echo; echo "3. Shared list (C5): 3 reports confirm +233241234567"
+RID=$(uuid)
+R1=$(req POST /v1/reports "$DEV" "{\"client_report_id\":\"$RID\",\"number\":\"024 123 4567\",\"source\":\"USER_CONFIRMED\",\"reason\":\"AUTO_DETECTED\",\"incident_id\":\"inc-1\",\"signature\":\"CALLER_UNFAMILIAR>ACTION_AUTH_DURING_CALL\",\"score\":110,\"level\":\"HIGH\",\"occurred_at\":\"$(now)\"}")
+check "phone report -> 200 REPORTED (1 reporter)" "$(echo "$R1" | code) $(echo "$R1" | body | json "o.number_status+'/'+o.distinct_reporters")" "200 REPORTED/1"
+R1b=$(req POST /v1/reports "$DEV" "{\"client_report_id\":\"$RID\",\"number\":\"024 123 4567\",\"source\":\"USER_CONFIRMED\",\"reason\":\"AUTO_DETECTED\",\"occurred_at\":\"$(now)\"}")
+check "same client_report_id -> same result, 200" "$(echo "$R1b" | code) $(echo "$R1b" | body | json 'o.distinct_reporters')" "200 1"
+check "invalid number -> 422 INVALID_NUMBER" "$(req POST /v1/reports "$DEV" "{\"client_report_id\":\"$(uuid)\",\"number\":\"12345\",\"source\":\"MANUAL\",\"reason\":\"OTHER\",\"occurred_at\":\"$(now)\"}" | body | json 'o.error.code')" "INVALID_NUMBER"
+check "unknown enum -> 422 VALIDATION_ERROR" "$(req POST /v1/reports "$DEV" "{\"client_report_id\":\"$(uuid)\",\"number\":\"0241234567\",\"source\":\"NOPE\",\"reason\":\"OTHER\",\"occurred_at\":\"$(now)\"}" | body | json 'o.error.code')" "VALIDATION_ERROR"
+V_BEFORE=$(req GET /v1/health | body | json 'o.sync_version')
+check "simulate 2 more reports -> CONFIRMED" "$(req POST /v1/demo/simulate-reports "$ADMIN" '{"number":"+233241234567","count":2}' | body | json 'o.number_status')" "CONFIRMED"
+SYNC2=$(req GET "/v1/sync?version=$V_BEFORE" "$DEV" | body)
+check "next sync lists e62025cd… under confirmed" "$(echo "$SYNC2" | json "o.lists.confirmed.includes('e62025cd03c067948e37e06df7ead6576892ce0f7ac592f48b81ba3eaab28fea')")" "true"
+check "…with a higher version" "$(echo "$SYNC2" | json "o.version>$V_BEFORE")" "true"
+check "export CSV lists it" "$(curl -s -m 30 "$BASE_URL/v1/exports/confirmed.csv" -H "Authorization: Bearer $ADMIN" | grep -c '+233241234567,CONFIRMED')" "1"
 
-echo; echo "4. Honest activity is left alone (stories E/F)"
-check "regular payment to someone paid before -> allow" "$(plugin payment.authorize "{\"amount\":80,\"payer\":{\"msisdn\":\"$HONEST_A\",\"balance\":900,\"onCallWith\":null},\"payee\":{\"msisdn\":\"$HONEST_B\"},\"paymentsToThisPayeeBefore\":6}")" "allow"
-check "family member calls -> allow" "$(plugin call.connect "{\"from\":\"$HONEST_B\",\"to\":\"$HONEST_A\",\"callerSimRegisteredAt\":\"2019-05-01T00:00:00Z\",\"callsBetweenThemBefore\":40,\"numbersTheCallerHasRungToday\":2}")" "allow"
-check "known shop's payment request -> allow" "$(plugin payment.request "{\"amount\":120,\"message\":\"Order 1042\",\"requester\":{\"msisdn\":\"$SHOP\",\"walletType\":\"merchant\",\"walletOpenedAt\":\"2025-01-04T08:00:00Z\"},\"customer\":{\"msisdn\":\"$HONEST_A\"},\"customerHasPaidThisRequesterBefore\":true,\"requestsFromThisRequesterToday\":4}")" "allow"
-check "genuine credit arriving -> allow" "$(plugin payment.receive "{\"amount\":80,\"payer\":{\"msisdn\":\"$HONEST_A\"},\"payee\":{\"msisdn\":\"$HONEST_B\",\"walletOpenedAt\":\"2024-03-01T00:00:00Z\",\"differentPayersInLast24Hours\":1},\"paymentsFromThisPayerBefore\":6}")" "allow"
+echo; echo "4. Unblocks"
+U="{\"client_unblock_id\":\"$(uuid)\",\"number\":\"+233208887776\",\"incident_id\":\"inc-u\",\"signature\":\"CALLER_UNFAMILIAR>ACTION_AUTH_DURING_CALL\",\"occurred_at\":\"$(now)\"}"
+check "1st unblock keeps REPORTED" "$(req POST /v1/unblocks "$DEV" "$U" | body | json 'o.number_status')" "REPORTED"
+DEV2=$(req POST /v1/devices "" '{"app_version":"0.1.0","language":"tw","provider":"TELECEL"}' | body | json 'o.device_token')
+check "2nd device unblock -> UNDER_REVIEW" "$(req POST /v1/unblocks "$DEV2" "{\"client_unblock_id\":\"$(uuid)\",\"number\":\"+233208887776\",\"occurred_at\":\"$(now)\"}" | body | json 'o.number_status')" "UNDER_REVIEW"
+check "unblock of unknown number -> null status" "$(req POST /v1/unblocks "$DEV" "{\"client_unblock_id\":\"$(uuid)\",\"number\":\"+233501112223\",\"occurred_at\":\"$(now)\"}" | body | json 'o.number_status')" "null"
 
-echo; echo "5. Keeping the list fair: unblocks, appeal, reviewer decision"
-post /app/unblocks "{\"deviceId\":\"e2e-$R-friend-1\",\"number\":\"$SCAMMER\"}" >/dev/null
-check "2 users say 'I know this person' -> under_review" "$(post /app/unblocks "{\"deviceId\":\"e2e-$R-friend-2\",\"number\":\"$SCAMMER\"}" | json 'o.status')" "under_review"
-APPEAL=$(post /appeals "{\"number\":\"$SCAMMER\",\"contact\":\"owner-$R@example.com\",\"explanation\":\"This is my shop line; I call customers about deliveries.\"}")
-APPEAL_ID=$(echo "$APPEAL" | json 'o.id')
-check "public appeal is accepted" "$(echo "$APPEAL" | json 'o.status')" "open"
-NUMBER_ID=$(get "/dashboard/numbers?search=${SCAMMER:1}" "$TOKEN" | json "o.items[0].id")
-check "number shows in the review queue with the appeal" "$(get /dashboard/review-queue "$TOKEN" | json "((o.find(i=>i.number.id==='$NUMBER_ID')||{}).queueReasons||[]).includes('open_appeal')")" "true"
-check "reviewer upholds the appeal -> cleared" "$(post "/dashboard/appeals/$APPEAL_ID/decision" '{"decision":"upheld","reason":"Verified business line (e2e)"}' "$TOKEN" | json 'o.number.status')" "cleared"
-check "the person can see the outcome" "$(get "/appeals/$APPEAL_ID" | json 'o.status')" "upheld"
-check "phones are told to remove it" "$(get "/app/fraud-list?since=2020-01-01T00:00:00Z" | json "o.removed.includes('$HASH')")" "true"
-check "status change needs a reason" "$(post "/dashboard/numbers/$NUMBER_ID/status" '{"status":"confirmed","reason":""}' "$TOKEN" | json 'o.statusCode')" "400"
+echo; echo "5. Responses, alerts, partner scoping"
+check "POST /v1/responses -> 201 accepted" "$(req POST /v1/responses "$DEV" "{\"client_response_id\":\"$(uuid)\",\"incident_id\":\"inc-1\",\"signature\":\"CALLER_UNFAMILIAR>ACTION_AUTH_DURING_CALL\",\"items\":[\"CALLER_UNFAMILIAR\",\"ACTION_AUTH_DURING_CALL\"],\"modifiers\":[],\"score\":110,\"level\":\"HIGH\",\"action\":\"CALL_ENDED\",\"tactic_id\":null,\"occurred_at\":\"$(now)\"}" | code)" "201"
+A_MTN=$(req POST /v1/alerts "$DEV" "{\"client_alert_id\":\"$(uuid)\",\"incident_id\":\"inc-1\",\"provider\":\"MTN\",\"user_wallet_number\":\"+233551112222\",\"scam_number\":\"+233241234567\",\"signature\":\"CALLER_UNFAMILIAR>ACTION_AUTH_DURING_CALL\",\"items\":[\"CALLER_UNFAMILIAR\",\"ACTION_AUTH_DURING_CALL\"],\"score\":110,\"level\":\"HIGH\",\"involved_auth\":true,\"call_in_progress\":true,\"occurred_at\":\"$(now)\"}")
+check "POST /v1/alerts (MTN) -> 201 alert_id" "$(echo "$A_MTN" | code) $(echo "$A_MTN" | body | json 'o.alert_id.length')" "201 36"
+req POST /v1/alerts "$DEV2" "{\"client_alert_id\":\"$(uuid)\",\"provider\":\"TELECEL\",\"signature\":\"CALLER_UNFAMILIAR>ACTION_AUTH_DURING_CALL\",\"items\":[\"CALLER_UNFAMILIAR\"],\"score\":110,\"level\":\"HIGH\",\"involved_auth\":true,\"call_in_progress\":false,\"occurred_at\":\"$(now)\"}" >/dev/null
+check "admin sees both alerts" "$(req GET /v1/alerts "$ADMIN" | body | json 'o.total')" "2"
+check "PARTNER (MTN) sees only MTN alerts" "$(req GET /v1/alerts "$PARTNER" | body | json "o.items.every(a=>a.provider==='MTN')+'/'+o.total")" "true/1"
+check "PARTNER write -> 403 FORBIDDEN" "$(req PATCH '/v1/numbers/%2B233241234567' "$PARTNER" '{"status":"CLEARED","reason":"x"}' | body | json 'o.error.code')" "FORBIDDEN"
+check "REVIEWER cannot read audit -> 403" "$(req GET /v1/audit "$REVIEWER" | code)" "403"
+check "stats: calls ended + alerts today" "$(req GET /v1/stats "$ADMIN" | body | json "(o.calls_ended_today>=1)+'/'+o.alerts_today")" "true/2"
 
-echo; echo "6. Story G: a new tactic is learned"
-STEPS='[{"type":"sms_received","labels":{"senderType":"ordinary_number","category":"job","hasPhoneNumber":true}},{"type":"call","labels":{"callerType":"linked_sms","direction":"in"},"gapSeconds":900},{"type":"app_action","labels":{"action":"transfer_opened_'$R'"},"gapSeconds":600},{"type":"money_moved","labels":{"direction":"sent","amountBand":"100-1000"},"gapSeconds":120}]'
-TAC=$(post /app/tactics "{\"deviceId\":\"e2e-$R-kojo\",\"kind\":\"successful\",\"steps\":$STEPS,\"outcome\":\"lost_money\",\"messageWording\":\"Hi Kojo Mensah, job offer, call 0244123456, pay GHS 300 fee\"}")
-TACTIC_ID=$(echo "$TAC" | json 'o.tacticId')
-check "'I was scammed' makes a candidate straight away" "$(echo "$TAC" | json 'o.status')" "candidate"
-check "shared wording is scrubbed" "$(get "/dashboard/tactics/$TACTIC_ID" "$TOKEN" | json "o.examples[0].messageWording.includes('[NUMBER]') && !o.examples[0].messageWording.includes('0244')")" "true"
-check "cannot approve without a name" "$(post "/dashboard/tactics/$TACTIC_ID/review" '{"status":"approved","note":"e2e"}' "$TOKEN" | json 'o.statusCode')" "400"
-curl -s -m 30 -X PATCH "$BASE_URL/dashboard/tactics/$TACTIC_ID" -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" \
-  -d '{"name":"Job fee after call (e2e)","messages":{"en":"Scammers using this pattern ask you to send a fee after the call. Do not send money."}}' >/dev/null
-check "reviewer approves it" "$(post "/dashboard/tactics/$TACTIC_ID/review" '{"status":"approved","note":"e2e approval"}' "$TOKEN" | json 'o.status')" "approved"
-check "phones download it in the tactic library" "$(get /app/tactics | json "o.tactics.some(t=>t.id==='$TACTIC_ID')")" "true"
-post /dashboard/tactics/$TACTIC_ID/review '{"status":"disabled","note":"e2e cleanup"}' "$TOKEN" >/dev/null
+echo; echo "6. Adaptability (C5): 3 missed scams -> correction -> +10 in sync"
+check "simulate 3 missed scams -> correction created" "$(req POST /v1/demo/simulate-outcomes "$ADMIN" '{"signature":"CALLER_UNFAMILIAR>ACTION_AUTH_AFTER_CALL","items":["CALLER_UNFAMILIAR","ACTION_AUTH_AFTER_CALL"],"modifiers":[],"level":"LOW","outcome":"MISSED_SCAM","label_source":"I_WAS_SCAMMED","count":3}' | body | json 'o.correction_created')" "true"
+CORR=$(req GET '/v1/corrections?status=PENDING' "$REVIEWER" | body)
+check "one PENDING correction, delta +10, 0 -> 10" "$(echo "$CORR" | json "o.total+'/'+o.items[0].delta+'/'+o.items[0].current_adjustment+'/'+o.items[0].proposed_adjustment")" "1/10/0/10"
+CID=$(echo "$CORR" | json 'o.items[0].correction_id')
+check "approve correction" "$(req POST "/v1/corrections/$CID/approve" "$REVIEWER" '{"note":"e2e"}' | body | json 'o.status')" "APPROVED"
+check "next sync has the +10 adjustment" "$(req GET /v1/sync "$DEV" | body | json "JSON.stringify(o.sequence_adjustments.find(a=>a.signature==='CALLER_UNFAMILIAR>ACTION_AUTH_AFTER_CALL'))")" '{"signature":"CALLER_UNFAMILIAR>ACTION_AUTH_AFTER_CALL","adjustment":10}'
+check "sequences shows +10" "$(req GET /v1/sequences "$ADMIN" | body | json "o.items.find(s=>s.signature==='CALLER_UNFAMILIAR>ACTION_AUTH_AFTER_CALL').shared_adjustment")" "10"
+check "LOW missed scam also opened a candidate" "$(req GET '/v1/tactic-candidates?status=OPEN' "$ADMIN" | body | json "o.items.some(c=>c.source==='MISSED_SCAM')")" "true"
+OUT="{\"client_outcome_id\":\"$(uuid)\",\"incident_id\":\"inc-1\",\"signature\":\"CALLER_UNFAMILIAR>ACTION_AUTH_DURING_CALL\",\"items\":[\"CALLER_UNFAMILIAR\",\"ACTION_AUTH_DURING_CALL\"],\"modifiers\":[],\"score\":110,\"level\":\"HIGH\",\"outcome\":\"REAL_SCAM\",\"label_source\":\"USER_YES_SCAM\",\"number\":\"+233241234567\",\"occurred_at\":\"$(now)\"}"
+check "device outcome -> 201, no correction" "$(req POST /v1/outcomes "$DEV" "$OUT" | body | json 'o.accepted+"/"+o.correction_created')" "true/false"
+check "repeated outcome -> 200" "$(req POST /v1/outcomes "$DEV" "$OUT" | code)" "200"
 
-echo; echo "7. Roles, export and audit"
-PEMAIL="e2e-partner-$R@example.com"
-post /dashboard/users "{\"email\":\"$PEMAIL\",\"name\":\"E2E Partner\",\"role\":\"partner\",\"organisation\":\"MTN\",\"password\":\"PartnerPass-$R\"}" "$TOKEN" >/dev/null
-PTOKEN=$(post /auth/login "{\"email\":\"$PEMAIL\",\"password\":\"PartnerPass-$R\"}" | json 'o.accessToken')
-check "partner sees only confirmed numbers" "$(get "/dashboard/numbers?status=reported" "$PTOKEN" | json "o.items.every(n=>n.status==='confirmed')")" "true"
-check "partner cannot open the review queue" "$(get /dashboard/review-queue "$PTOKEN" | json 'o.statusCode')" "403"
-check "partner can export confirmed numbers (CSV)" "$(get /dashboard/export/confirmed.csv "$PTOKEN" | head -1 | cut -d, -f1)" "number"
-check "the export is in the audit log" "$(get "/dashboard/audit-log?action=export&limit=5" "$TOKEN" | json "o.items.some(e=>e.actorEmail==='$PEMAIL')")" "true"
-check "overview has figures" "$(get "/dashboard/overview?days=7" "$TOKEN" | json "o.totals.reportsReceived>0")" "true"
-PID=$(get /dashboard/users "$TOKEN" | json "(o.find(u=>u.email==='$PEMAIL')||{}).id")
-curl -s -m 30 -X DELETE "$BASE_URL/dashboard/users/$PID" -H "Authorization: Bearer $TOKEN" >/dev/null
+echo; echo "7. Learned tactic: approve the seeded candidate"
+CAND=$(req GET '/v1/tactic-candidates?status=OPEN' "$REVIEWER" | body | json "o.items.find(c=>c.source==='TACTIC_REPORTS').candidate_id")
+check "bonus must be 20 or 40" "$(req POST "/v1/tactic-candidates/$CAND/approve" "$REVIEWER" '{"name":"x","required_items":["BAIT_SMISHING"],"bonus":30,"messages":{"en":"x"}}' | code)" "422"
+TAC=$(req POST "/v1/tactic-candidates/$CAND/approve" "$REVIEWER" '{"name":"Job fee after call","required_items":["BAIT_SMISHING","CALLER_LINKED_BAIT"],"bonus":40,"messages":{"en":"Scammers using this pattern ask you to send a fee after the call. Do not send money."}}' | body)
+check "approve -> ACTIVE tactic" "$(echo "$TAC" | json 'o.status')" "ACTIVE"
+TID=$(echo "$TAC" | json 'o.tactic_id')
+check "sync lists the tactic" "$(req GET /v1/sync "$DEV" | body | json "o.tactics.some(t=>t.name==='Job fee after call'&&t.bonus===40)")" "true"
+check "PATCH tactic INACTIVE" "$(req PATCH "/v1/tactics/$TID" "$REVIEWER" '{"status":"INACTIVE"}' | body | json 'o.status')" "INACTIVE"
+check "inactive tactic leaves sync" "$(req GET /v1/sync "$DEV" | body | json "o.tactics.length")" "0"
+TR="{\"client_tactic_report_id\":\"$(uuid)\",\"start_channel\":\"WHATSAPP\",\"posed_as\":\"EMPLOYER\",\"claim\":\"JOB\",\"asked_to\":[\"SEND_MONEY\"],\"happened_to\":\"ME\",\"result\":\"LOST_MONEY\",\"description\":\"They said I got the job\",\"occurred_at\":\"$(now)\"}"
+check "POST /v1/tactic-reports -> 201" "$(req POST /v1/tactic-reports "$DEV" "$TR" | code)" "201"
 
+echo; echo "8. Appeals and reviewer changes"
+AP=$(req POST /v1/appeals "" '{"number":"+233241234567","contact":"owner@example.com","message":"This is my shop line."}')
+check "public appeal -> 201" "$(echo "$AP" | code)" "201"
+AID=$(echo "$AP" | body | json 'o.appeal_id')
+check "number moved to UNDER_REVIEW" "$(req GET '/v1/numbers/%2B233241234567' "$ADMIN" | body | json 'o.status')" "UNDER_REVIEW"
+check "reject appeal -> back to CONFIRMED" "$(req PATCH "/v1/appeals/$AID" "$REVIEWER" '{"status":"REJECTED","note":"Consistent reports"}' >/dev/null; req GET '/v1/numbers/%2B233241234567' "$ADMIN" | body | json 'o.status')" "CONFIRMED"
+check "deciding again -> 409" "$(req PATCH "/v1/appeals/$AID" "$REVIEWER" '{"status":"UPHELD"}' | code)" "409"
+check "reviewer clears with reason" "$(req PATCH '/v1/numbers/%2B233241234567' "$REVIEWER" '{"status":"CLEARED","reason":"Verified pharmacy line (e2e)"}' | body | json 'o.status')" "CLEARED"
+check "reason required -> 422" "$(req PATCH '/v1/numbers/%2B233241234567' "$REVIEWER" '{"status":"CONFIRMED"}' | code)" "422"
+check "history records the reviewer" "$(req GET '/v1/numbers/%2B233241234567' "$ADMIN" | body | json "o.history[0].by")" "reviewer@demo.momoshield"
+check "audit log has the actions" "$(req GET /v1/audit "$ADMIN" | body | json "['NUMBER_STATUS_CHANGED','APPEAL_DECIDED','CORRECTION_APPROVED','CANDIDATE_APPROVED','EXPORT_CONFIRMED_CSV','LOGIN'].every(a=>o.items.some(i=>i.action===a))")" "true"
+
+echo; echo "9. Network plug-in (sandbox) still answers"
+check "POST /plugin allow" "$(req POST /plugin "" '{"point":"payment.authorize","institution":"mtn","data":{"amount":20,"payer":{"msisdn":"0207778888","balance":500},"payee":{"msisdn":"0209990000"},"paymentsToThisPayeeBefore":4}}' | body | json 'o.decision')" "allow"
+check "confirmed number rejected at call.connect" "$(req POST /plugin "" '{"point":"call.connect","institution":"mtn","data":{"from":"0209998887","to":"0241112222","callsBetweenThemBefore":0}}' | body | json 'o.decision')" "reject"
+
+echo; echo "Leaving the server in the seed state…"
+req POST /v1/demo/reset "$ADMIN" '{}' >/dev/null
 echo; echo "Result: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
