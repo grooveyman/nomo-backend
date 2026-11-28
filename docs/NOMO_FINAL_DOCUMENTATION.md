@@ -86,13 +86,31 @@ LOW < 50 · MEDIUM 50–90 · HIGH > 90 · Confirmed number = rejected before it
 | Familiar caller, user opens MoMo, code arrives | 100 − 40 − 40 = **20** | LOW: nothing |
 | Unknown caller, code 2 minutes after the call | 10 + 50 = **60** | MEDIUM |
 
+### The level comes from a rule table (team decision, 28 Nov)
+
+The points above still give the **Scam Chain Score** (shown on every screen, with the reasons), but the **level** is
+chosen by an explicit rule table, to cut false alarms. The score is then kept inside the level's band
+(LOW ≤ 49, MEDIUM 50–90, HIGH ≥ 91), so adaptability and tactics stay visible. Code: `scoring/RiskRules.kt`,
+one unit test per row in `RiskRulesTest.kt`.
+
+| Level | When |
+| --- | --- |
+| **LOW** | Bait SMS alone · unknown call alone · code with no call · the user's own USSD or calls · a known contact + code (the code warning is still spoken) |
+| **MEDIUM** | Unknown call **+** one of: a bait SMS from the caller (linked) · a fake-transfer SMS arriving during the call · a code / transaction prompt / MoMo menu during or just after the call |
+| **HIGH** | Any bait (linked or not) **+** unknown call **+** code/USSD · or any MEDIUM case **+** call longer than 60 s · **+** PIN-reset, new-SIM or enrolment code · **+** the number called in the last 7 days or is on the reported list |
+| **BLOCKED** | Confirmed number (3+ different phones in 30 days, fewer than 2 “I know this person”): rejected before it rings |
+
 **Responses** happen once per incident and only upwards:
 
-| Level | During a call | After the call |
-| --- | --- | --- |
-| MEDIUM | Spoken warning into the call, vibration, a heads-up notification "Possible scam on this call · risk N" | Full-screen warning with the reasons |
-| HIGH | Ends the call, blocks the number, alerts the telco, shows the explain screen and plays its voice message | Red STOP screen with its voice message, block, alert |
-| Confirmed number | Rejected before it rings, notification "Scam call blocked" | — |
+| Level | What Nomo does |
+| --- | --- |
+| LOW | On-screen notice only (e.g. “Suspicious: this message may be fake”). A code during any call plays “Do not share any code”. |
+| MEDIUM | Full-screen prompt over the call (**Hang up / Continue the call**), spoken warning in the user's language, alert to the telco; after the call, “Was this a scam?” |
+| HIGH | Ends the call (about 1 s), blocks the number for 24 h, spoken explanation, explain screen (**Report scam / I know this person / Unblock**), alert to the telco |
+| BLOCKED | Call rejected before it rings, spoken message, “Scam call blocked” notice |
+
+Spoken warnings: English plus Twi or Ewe (recorded clips in `res/raw`); Ga is shown as text and spoken in English.
+All local-language text and voices still need a native speaker's review.
 
 **Privacy by design:**
 - Nomo never reads, stores or sends a PIN or a code. It only records that a code arrived.
@@ -239,31 +257,30 @@ All of this was tested on a **real Samsung Galaxy A17 (Android 16)** against the
 
 ---
 
-## 9. Demo presentation plan (about 6 minutes)
+## 9. Demo presentation plan (7 minutes, strict)
 
-**Setup:**
-- Laptop: dashboard on the projector, signed in as the reviewer.
-- Phone: mirrored with scrcpy.
-- Sandbox web phone open in a second tab.
-- Before you start: **Demo control → Reset demo data**, then **Settings → Sync now** on the phone.
+Deliverables (in the `demo/` folder next to the repos, not in git):
+- **Slide deck** (live, downloadable as PowerPoint/PDF): 12 slides covering the six judging criteria, real phone and
+  dashboard screenshots, the demo video embedded on slide 5, and speaker notes with timings.
+- **`Nomo_Demo_Main.mp4`** (2:47): the live test on real phones (a real Telecel line attacks a real MTN MoMo user),
+  side by side with the telco dashboard, then a dashboard tour and the Excel report.
+- **`Nomo_Demo_Extended.mp4`**: 11 more scenarios on the real phone with the dashboard receiving alerts live (for questions).
+- **`Nomo_Demo_Full.mp4` + `.srt`**: both, with captions.
 
-| Time | On stage | What the audience sees |
+| Time | Slide | Say |
 | --- | --- | --- |
-| 0:00 | The problem: "The PIN is safe; the person is the weak point." | Title slide |
-| 0:30 | **1. Read me the code:** a stranger calls, then an OTP arrives | Call ends, explain screen, voice in English + Twi, **alert pops up live** |
-| 1:30 | **2. Wrong transfer:** fake "GHS 500 received" SMS, then a call | SMS notification, **MEDIUM spoken warning (60)**; a prompt ends the call (160) |
-| 2:15 | **3. Honest call:** a familiar number, the user starts their own payment | Nothing happens (score 20). Friction falls only on scams. |
-| 2:45 | **4. Shared list:** simulate reports on Demo control | Number turns CONFIRMED; after sync its call is **rejected before it rings** |
-| 3:30 | **5. Adaptability:** simulate missed scams, approve the correction | Sequences shows +10; the phone's score goes **60 → 70** |
-| 4:15 | **6. Learned tactic:** approve "Job fee after call" | After sync the job-scam SMS + call scores **90** with the tactic warning |
-| 5:00 | **7. Networks:** sandbox web phone pays family, then pays the scammer | Honest payment passes; the scam payment is **rejected by the network**; reasons on the Network page |
-| 5:30 | **8. Telcos:** Telco reports → Excel | Branded report per network |
-| 5:45 | Close: scale and the future | Runs in the network (no install needed) *and* on the phone |
-
-If live telephony fails, every phone scene can run from the app's **Demo mode** (Settings → tap the version 7 times),
-or from the recorded demo video.
-
----
+| 0:00 | Cover | Scams here are talk, not hacks; Nomo acts during the call |
+| 0:25 | The scam | Bait → call → code; who is targeted |
+| 0:55 | Levels | LOW notice · MEDIUM ask first · HIGH call ended · BLOCKED never rings |
+| 1:25 | Rule table | Explainable, fewer false alarms, on-device, never touches the PIN |
+| 1:50 | **Demo video** | Play the 2:47 video and narrate |
+| 4:40 | Telcos | Live alerts, per-network logins, Excel report |
+| 5:05 | Learns | Tactic reports → reviewer approves → every phone; “I know this person” |
+| 5:25 | Inclusion | Twi/Ewe voices, big buttons, offline, family never blocked |
+| 5:45 | New angle | Behaviour, not just known numbers |
+| 6:00 | Reach | Pilot → one telco → three networks (targets) |
+| 6:20 | Sustainability | Owner, who pays, next 90 days |
+| 6:45 | Close | Questions; the extended video backs every answer |
 
 ## 10. Future work
 
@@ -282,7 +299,8 @@ or from the recorded demo video.
 | What | Value |
 | --- | --- |
 | Dashboard | <https://nomo-web-pink.vercel.app> |
-| Admin / Reviewer / MTN partner | `admin@demo.momoshield` / `Admin123!` · `reviewer@demo.momoshield` / `Review123!` · `mtn@demo.momoshield` / `Partner123!` |
+| Admin / Reviewer | `admin@demo.momoshield` / `Admin123!` · `reviewer@demo.momoshield` / `Review123!` |
+| Telco partners (each sees only its own network) | `mtn@demo.momoshield`, `telecel@demo.momoshield`, `at@demo.momoshield` / `Partner123!` |
 | API and Swagger | <https://nomo-backend-9bcg.onrender.com/docs> |
 | Sandbox cast | `docs/DEMO_WORLD.md` (PINs in `scripts/demo-world.local.json`, git-ignored) |
 
