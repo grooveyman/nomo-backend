@@ -10,6 +10,7 @@ and shares confirmed scam numbers so the next person is protected too.
 - **Interactive API docs (Swagger):** <https://nomo-backend-9bcg.onrender.com/docs>
 - **OpenAPI JSON** (for client generation): <https://nomo-backend-9bcg.onrender.com/docs/openapi.json>
 - **How to use and test it end to end:** [docs/USAGE_AND_TESTING.md](docs/USAGE_AND_TESTING.md)
+- **Challenge scope, sandbox, and testing with your phone:** [docs/CHALLENGE_SANDBOX_AND_PHONE_TESTING.md](docs/CHALLENGE_SANDBOX_AND_PHONE_TESTING.md)
 - **Database schema diagram:** [docs/DATABASE_SCHEMA.md](docs/DATABASE_SCHEMA.md)
 
 Built with NestJS 11, TypeORM, PostgreSQL (Neon) and Swagger/OpenAPI, for the InnoFemme Mobile Money Fraud Hackathon (Nov 2026).
