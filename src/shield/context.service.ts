@@ -1,140 +1,205 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, MoreThan, Repository } from 'typeorm';
-import { CallSession, ObservedCredit, PairHistory, SmsEvent, Subscriber } from './entities';
-import { RISK } from './risk.config';
+import { Repository } from 'typeorm';
+import { PairHistory, Subscriber } from './entities';
 
-const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000);
+/** What the networks have told us about a phone number (caller / texter / payee). */
+export interface NumberProfile {
+  simRegisteredAt?: number;
+  /** most people this number rang today, as reported at call.connect */
+  rungToday?: number;
+  /** most people this number texted today, as reported at sms.deliver */
+  textedToday?: number;
+  seenAt: number;
+}
+
+export interface Contact {
+  otherHash: string;
+  kind: 'call' | 'text';
+  at: number;
+  /** calls/texts between them before this one, as reported by the network */
+  historyBefore: number;
+  risky: boolean;
+}
+
+interface Pair {
+  payments: number;
+  calls: number;
+  trusted: boolean;
+}
+
+interface RiskyPayment {
+  score: number;
+  amount?: number;
+  at: number;
+}
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const KEEP_MS = 2 * HOUR;
 
 /**
- * Remembers what is happening around each customer: active calls, recent
- * texts, money that really arrived, and who they already know.
- * All identifiers here are pseudonymous hashes.
+ * Short-term memory of what is happening around each customer.
+ *
+ * Kept in process memory because networks wait at most 2 seconds for an answer:
+ * the hot path never waits on the database. Only durable facts (trusted
+ * relationships, blocking preferences) are persisted.
+ * All identifiers are pseudonymous hashes.
  */
 @Injectable()
-export class ContextService {
+export class ContextService implements OnModuleInit, OnModuleDestroy {
+  private readonly log = new Logger('Context');
+  private readonly profiles = new Map<string, NumberProfile>();
+  private readonly contacts = new Map<string, Contact[]>();
+  private readonly pairs = new Map<string, Pair>();
+  private readonly riskyPayments = new Map<string, RiskyPayment>();
+  private readonly blockOptIn = new Map<string, boolean>();
+  private sweeper?: NodeJS.Timeout;
+
   constructor(
-    @InjectRepository(CallSession) private readonly calls: Repository<CallSession>,
-    @InjectRepository(SmsEvent) private readonly sms: Repository<SmsEvent>,
-    @InjectRepository(ObservedCredit) private readonly credits: Repository<ObservedCredit>,
-    @InjectRepository(PairHistory) private readonly pairs: Repository<PairHistory>,
-    @InjectRepository(Subscriber) private readonly subscribers: Repository<Subscriber>,
+    @InjectRepository(PairHistory) private readonly pairRepo: Repository<PairHistory>,
+    @InjectRepository(Subscriber) private readonly subscriberRepo: Repository<Subscriber>,
   ) {}
 
-  /* ---------------- calls ---------------- */
-
-  async callStarted(callerHash: string, calleeHash: string, network: string | null, callRef: string | null) {
-    await this.calls.save(
-      this.calls.create({ callerHash, calleeHash, network, callRef, startedAt: new Date(), endedAt: null }),
-    );
-    await this.bumpPair(calleeHash, callerHash, 'calls');
-    await this.bumpPair(callerHash, calleeHash, 'calls');
+  async onModuleInit() {
+    try {
+      const trusted = await this.pairRepo.find({ where: { trusted: true } });
+      for (const p of trusted) this.pair(p.aHash, p.bHash).trusted = true;
+      const subs = await this.subscriberRepo.find();
+      for (const s of subs) if (s.blockOptIn !== null) this.blockOptIn.set(s.msisdnHash, s.blockOptIn);
+      this.log.log(`Loaded ${trusted.length} trusted pairs, ${this.blockOptIn.size} preferences`);
+    } catch (e) {
+      this.log.error(`Could not load durable context: ${(e as Error).message}`);
+    }
+    this.sweeper = setInterval(() => this.sweep(), 5 * 60_000);
+    this.sweeper.unref();
   }
 
-  async callEnded(callerHash: string | undefined, calleeHash: string | undefined, callRef: string | undefined) {
-    const where: any[] = [];
-    if (callRef) where.push({ callRef, endedAt: IsNull() });
-    if (callerHash && calleeHash) where.push({ callerHash, calleeHash, endedAt: IsNull() });
-    if (!where.length) return;
-    await this.calls.update(where[0], { endedAt: new Date() });
-    if (where[1]) await this.calls.update(where[1], { endedAt: new Date() });
+  onModuleDestroy() {
+    if (this.sweeper) clearInterval(this.sweeper);
   }
 
-  /** The counterparty of the customer's active call, if any (either direction). */
-  async activeCallCounterparty(userHash: string): Promise<string | undefined> {
-    const since = minutesAgo(RISK.windows.activeCallMinutes);
-    const session = await this.calls.findOne({
-      where: [
-        { calleeHash: userHash, endedAt: IsNull(), startedAt: MoreThan(since) },
-        { callerHash: userHash, endedAt: IsNull(), startedAt: MoreThan(since) },
-      ],
-      order: { startedAt: 'DESC' },
-    });
-    if (!session) return undefined;
-    return session.calleeHash === userHash ? session.callerHash : session.calleeHash;
+  /* ---------------- number profiles ---------------- */
+
+  observeNumber(hash: string, p: { simRegisteredAt?: string | null; rungToday?: number; textedToday?: number }) {
+    const cur = this.profiles.get(hash) ?? { seenAt: Date.now() };
+    const sim = p.simRegisteredAt ? Date.parse(p.simRegisteredAt) : NaN;
+    if (Number.isFinite(sim)) cur.simRegisteredAt = sim;
+    if (p.rungToday !== undefined) cur.rungToday = Math.max(cur.rungToday ?? 0, p.rungToday);
+    if (p.textedToday !== undefined) cur.textedToday = Math.max(cur.textedToday ?? 0, p.textedToday);
+    cur.seenAt = Date.now();
+    this.profiles.set(hash, cur);
+  }
+
+  profile(hash: string | undefined): NumberProfile | undefined {
+    return hash ? this.profiles.get(hash) : undefined;
+  }
+
+  /** Age of a SIM in days, if any network has told us when it was registered. */
+  simAgeDays(hash: string | undefined): number | undefined {
+    const p = this.profile(hash);
+    return p?.simRegisteredAt ? (Date.now() - p.simRegisteredAt) / DAY : undefined;
+  }
+
+  /* ---------------- calls and texts ---------------- */
+
+  recordContact(userHash: string, c: Omit<Contact, 'at'>) {
+    const list = this.contacts.get(userHash) ?? [];
+    list.push({ ...c, at: Date.now() });
+    this.contacts.set(userHash, list.filter((x) => Date.now() - x.at < KEEP_MS).slice(-50));
+    if (c.kind === 'call') {
+      this.pair(userHash, c.otherHash).calls += 1;
+      this.pair(c.otherHash, userHash).calls += 1;
+    }
+  }
+
+  /** Calls/texts the customer received from `otherHash` within the window. */
+  recentContactsFrom(userHash: string, otherHash: string | undefined, minutes: number): Contact[] {
+    if (!otherHash) return [];
+    const since = Date.now() - minutes * 60_000;
+    return (this.contacts.get(userHash) ?? []).filter((c) => c.otherHash === otherHash && c.at >= since);
+  }
+
+  /** Most recent risky stranger who called or texted the customer within the window. */
+  recentRiskyContacts(userHash: string, minutes: number): Contact[] {
+    const since = Date.now() - minutes * 60_000;
+    return (this.contacts.get(userHash) ?? []).filter((c) => c.risky && c.at >= since);
+  }
+
+  /** Who the customer is most likely on the phone with, from our own call log. */
+  likelyOnCallWith(userHash: string, minutes = 20): string | undefined {
+    const since = Date.now() - minutes * 60_000;
+    const calls = (this.contacts.get(userHash) ?? []).filter((c) => c.kind === 'call' && c.at >= since);
+    return calls.length ? calls[calls.length - 1].otherHash : undefined;
   }
 
   /* ---------------- relationships ---------------- */
 
-  async pair(aHash: string, bHash: string): Promise<PairHistory | null> {
-    return this.pairs.findOne({ where: { aHash, bHash } });
+  private pair(a: string, b: string): Pair {
+    const key = `${a}|${b}`;
+    let p = this.pairs.get(key);
+    if (!p) {
+      p = { payments: 0, calls: 0, trusted: false };
+      this.pairs.set(key, p);
+    }
+    return p;
   }
 
-  async bumpPair(aHash: string, bHash: string, field: 'calls' | 'payments') {
-    const existing = await this.pair(aHash, bHash);
-    if (existing) {
-      existing[field] += 1;
-      await this.pairs.save(existing);
-    } else {
-      await this.pairs.save(this.pairs.create({ aHash, bHash, [field]: 1 }));
-    }
+  isTrusted(a: string | undefined, b: string | undefined): boolean {
+    return !!a && !!b && !!this.pairs.get(`${a}|${b}`)?.trusted;
+  }
+
+  paymentsBetween(a: string | undefined, b: string | undefined): number {
+    return a && b ? (this.pairs.get(`${a}|${b}`)?.payments ?? 0) : 0;
+  }
+
+  recordPayment(payerHash: string, payeeHash: string) {
+    this.pair(payerHash, payeeHash).payments += 1;
   }
 
   async markTrusted(aHash: string, bHash: string) {
-    const existing = await this.pair(aHash, bHash);
-    if (existing) {
-      existing.trusted = true;
-      await this.pairs.save(existing);
-    } else {
-      await this.pairs.save(this.pairs.create({ aHash, bHash, trusted: true }));
-    }
+    this.pair(aHash, bHash).trusted = true;
+    const existing = await this.pairRepo.findOne({ where: { aHash, bHash } });
+    await this.pairRepo.save(existing ? { ...existing, trusted: true } : this.pairRepo.create({ aHash, bHash, trusted: true }));
   }
 
-  /**
-   * Someone the customer does not know: no payments to them and no calls
-   * before the current one (the active call itself counts as one).
-   */
-  async isStranger(userHash: string, otherHash: string, paymentsBefore?: number): Promise<boolean> {
-    const p = await this.pair(userHash, otherHash);
-    if (p?.trusted) return false;
-    const payments = Math.max(p?.payments ?? 0, paymentsBefore ?? 0);
-    const priorCalls = Math.max((p?.calls ?? 0) - 1, 0);
-    return payments === 0 && priorCalls === 0;
+  /* ---------------- risky payments (authorize -> receive) ---------------- */
+
+  rememberRiskyPayment(payerHash: string, payeeHash: string, score: number, amount?: number) {
+    this.riskyPayments.set(`${payerHash}|${payeeHash}`, { score, amount, at: Date.now() });
   }
 
-  /* ---------------- money ---------------- */
-
-  async recordCredit(payeeHash: string, payerHash: string | null, amount: number | null) {
-    await this.credits.save(this.credits.create({ payeeHash, payerHash, amount }));
-    if (payerHash) await this.bumpPair(payerHash, payeeHash, 'payments');
+  riskyPayment(payerHash: string | undefined, payeeHash: string | undefined, minutes = 60): RiskyPayment | undefined {
+    if (!payerHash || !payeeHash) return undefined;
+    const r = this.riskyPayments.get(`${payerHash}|${payeeHash}`);
+    return r && Date.now() - r.at < minutes * 60_000 ? r : undefined;
   }
 
-  /** Did real money matching this amount arrive for the customer recently? */
-  async hasMatchingCredit(payeeHash: string, amount?: number): Promise<boolean> {
-    const recent = await this.credits.find({
-      where: { payeeHash, createdAt: MoreThan(minutesAgo(RISK.windows.creditMatchMinutes)) },
-    });
-    if (amount === undefined) return recent.length > 0;
-    return recent.some((c) => c.amount !== null && Math.abs(c.amount - amount) <= Math.max(0.01, amount * 0.01));
-  }
+  /* ---------------- preferences ---------------- */
 
-  async rememberBalance(userHash: string, balance: number) {
-    await this.subscribers.save({ msisdnHash: userHash, lastKnownBalance: balance, balanceAt: new Date() });
-  }
-
-  async subscriber(userHash: string): Promise<Subscriber | null> {
-    return this.subscribers.findOne({ where: { msisdnHash: userHash } });
+  blockOptInFor(userHash: string | undefined): boolean | undefined {
+    return userHash ? this.blockOptIn.get(userHash) : undefined;
   }
 
   async setBlockOptIn(userHash: string, optIn: boolean) {
-    await this.subscribers.save({ msisdnHash: userHash, blockOptIn: optIn });
+    this.blockOptIn.set(userHash, optIn);
+    await this.subscriberRepo.save({ msisdnHash: userHash, blockOptIn: optIn });
   }
 
-  /* ---------------- texts ---------------- */
+  /* ---------------- housekeeping ---------------- */
 
-  async recordSms(event: Partial<SmsEvent>) {
-    await this.sms.save(this.sms.create(event));
+  private sweep() {
+    const now = Date.now();
+    for (const [k, list] of this.contacts) {
+      const kept = list.filter((c) => now - c.at < KEEP_MS);
+      if (kept.length) this.contacts.set(k, kept);
+      else this.contacts.delete(k);
+    }
+    for (const [k, p] of this.profiles) if (now - p.seenAt > DAY) this.profiles.delete(k);
+    for (const [k, r] of this.riskyPayments) if (now - r.at > KEEP_MS) this.riskyPayments.delete(k);
   }
 
-  async recentSuspiciousSms(recipientHash: string): Promise<SmsEvent[]> {
-    return this.sms.find({
-      where: {
-        recipientHash,
-        suspicious: true,
-        createdAt: MoreThan(minutesAgo(RISK.windows.recentSmsMinutes)),
-      },
-      order: { createdAt: 'DESC' },
-      take: 5,
-    });
+  sizes() {
+    return { profiles: this.profiles.size, customersWithContacts: this.contacts.size, pairs: this.pairs.size };
   }
 }

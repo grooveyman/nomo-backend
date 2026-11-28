@@ -1,67 +1,106 @@
 /**
  * All tunable weights and thresholds in one place.
- * Principle: no single signal reaches the action thresholds on its own;
- * only a combination of signals triggers friction.
+ * Principle: no single signal reaches an action threshold on its own (except a
+ * number on the watchlist); only a combination of signals triggers friction.
  */
 export const RISK = {
-  /** how long context stays relevant */
   windows: {
-    activeCallMinutes: 30,
-    recentSmsMinutes: 30,
-    creditMatchMinutes: 15,
+    /** a stranger's call/text counts as "part of this payment's story" for this long */
+    recentContactMinutes: 60,
   },
 
-  payment: {
-    warnAt: 50,
-    delayAt: 80,
-    delayMinutes: Number(process.env.DELAY_MINUTES ?? 15),
-    weights: {
-      payeeFlagged: 40,
-      onCallWithStranger: 25,
-      payingThePersonOnTheCall: 10,
-      firstPaymentToPayee: 15,
-      recentFakeCredit: 30,
-      amountMatchesFakeCredit: 20,
-      recentScamAskSms: 15,
-      balanceContradictsClaim: 10,
-      trustedPair: -50,
-    },
+  /** What makes a phone number look like a fraudster's line */
+  numberRisk: {
+    newSimDays: 7,
+    massContactPerDay: 10,
+    veryMassContactPerDay: 25,
   },
 
-  request: {
+  call: {
     warnAt: 50,
-    rejectAt: 80,
-    weights: {
-      requesterFlagged: 40,
-      onCallWithRequester: 30,
-      requesterIsStranger: 15,
-      scamAskInReference: 25,
-      recentFakeCredit: 20,
-      trustedPair: -50,
-    },
+    weights: { flagged: 40, newSim: 30, noHistory: 10, massCalling: 25, veryMassCalling: 35 },
   },
 
   sms: {
-    warnAt: 35,
-    rejectAt: 70,
+    warnAt: 50,
+    rejectAt: 90,
     weights: {
-      senderFlagged: 40,
-      spoofedCreditAlert: 70,
-      creditNotFound: 40,
-      balanceMismatch: 25,
+      flagged: 40,
+      newSim: 30,
+      noHistory: 10,
+      massTexting: 25,
+      veryMassTexting: 35,
+      // business bulk texts include their words
+      spoofedCreditAlert: 60,
       patternHit: 20,
       ask: {
         send_back: 30,
         share_code: 25,
         approve_prompt: 25,
         unblock_fee: 25,
-        prize: 15,
+        prize: 25,
         urgency: 5,
       } as Record<string, number>,
     },
   },
 
-  menu: { warnAt: 50 },
+  payment: {
+    warnAt: 45,
+    delayAt: 70,
+    delayMinutes: Number(process.env.DELAY_MINUTES ?? 15),
+    weights: {
+      payeeFlagged: 40,
+      onCallWithStranger: 20,
+      payingThePersonOnTheCall: 15,
+      counterpartyNewSim: 25,
+      counterpartyMassContact: 20,
+      payeeContactedPayerRecently: 20,
+      riskyStrangerContactedPayer: 15,
+      firstPaymentToPayee: 15,
+      recentSimSwap: 35,
+      drainsWallet: 20,
+      manyPaymentsToday: 10,
+      trustedPair: -60,
+    },
+    recentSimSwapHours: 72,
+    drainShare: 0.8,
+    manyPaymentsPerDay: 5,
+  },
+
+  receive: {
+    rejectAt: 80,
+    weights: {
+      payeeFlagged: 50,
+      riskyAuthorize: 50,
+      newWallet: 25,
+      manyPayers: 30,
+      firstFromPayer: 10,
+      largeInflow: 15,
+    },
+    newWalletDays: 3,
+    manyPayersPerDay: 4,
+    largeInflowPerDay: 2000,
+  },
+
+  request: {
+    rejectAt: 60,
+    weights: {
+      requesterFlagged: 50,
+      onCallWithRequester: 35,
+      neverPaidRequester: 15,
+      requesterIsPerson: 25,
+      requesterNewWallet: 20,
+      manyRequestsToday: 15,
+      requesterRiskyLine: 20,
+      scamAskInMessage: 20,
+      chargedWithoutAsking: 20,
+      trustedPair: -60,
+    },
+    newWalletDays: 7,
+    manyRequestsPerDay: 5,
+  },
+
+  menu: { warnAt: 45 },
 
   intel: {
     /** distinct reporters before a number is auto-blocked without analyst review */
@@ -82,16 +121,18 @@ export function defaultBlockOptIn(): boolean {
   return (process.env.DEFAULT_BLOCK_OPT_IN ?? 'true') === 'true';
 }
 
-/** Short, plain-language messages that fit a USSD screen. */
+/** Short, plain-language messages; a phone screen holds about 150 characters. */
 export const MESSAGES = {
   paymentQuestion:
     'Is someone on the phone telling you to do this? If yes, cancel. Real mistakes are reversed by your network, not by you.',
   paymentDelay:
-    'Paused for your safety. Is someone on the phone telling you to do this? Hang up and call your network on its official number to check.',
-  requestQuestion:
-    'Is someone on the phone telling you to approve this? Approving SENDS money out of your wallet. It is not a refund.',
-  callFlagged: 'Warning: this number has been reported for mobile money scams. Never send money or share a code.',
-  smsFakeCredit: 'MoMo Shield: no matching money arrived in your wallet. Check your balance yourself. Do not send any money back.',
-  smsScamAsk: 'MoMo Shield: possible scam. Never send money back, share a code or approve a prompt for a stranger.',
+    'Paused for your safety. Is someone telling you to send this? Hang up and call your network on its official number first.',
+  paymentBlocked: 'This number has been reported for scams by other customers. Payment stopped. Call your network if this is wrong.',
+  receiveBlocked: 'Payment held: the receiving wallet is under review for fraud.',
+  requestBlocked: 'Request blocked: approving it would SEND money from your wallet. It is not a refund.',
+  callWarn: 'New number calling many people today. Never send money back or share a code with a caller.',
+  callFlagged: 'Warning: reported for mobile money scams. Never send money or share a code.',
+  smsWarn: 'Unverified sender (new number, texting many people). Money alerts only come from your network.',
+  smsBusinessScam: 'Possible scam. Never send money back, pay a fee for a prize, or share a code.',
   menuDuringCall: 'Is someone on the phone telling you to open MoMo? Hang up before you continue.',
 };

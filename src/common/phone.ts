@@ -19,6 +19,12 @@ export function normalizeMsisdn(raw: unknown): string | undefined {
   return digits;
 }
 
+/** One-way pseudonym for an opaque identifier such as an app's anonymous device ID. */
+export function hashOpaque(raw: string): string {
+  const secret = process.env.HASH_SECRET ?? 'momo-shield-dev-secret';
+  return createHmac('sha256', secret).update(`device:${raw.trim()}`).digest('hex').slice(0, 32);
+}
+
 /**
  * One-way pseudonym for a customer number. Customer numbers are never stored
  * in clear text; equality checks still work because the hash is deterministic.
