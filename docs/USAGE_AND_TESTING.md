@@ -79,7 +79,7 @@ Phones compare `number_hash = sha256("MFS-DEMO-2026:" + e164)` with the synced l
 | Demo | `POST /v1/demo/reset`, `/v1/demo/simulate-reports`, `/v1/demo/simulate-outcomes` (ADMIN) |
 | Public appeal page | `POST /v1/appeals` (no sign-in) |
 
-Full page-by-page instructions are in the web dashboard build guide (`docs/Nomo_Web_Dashboard_Build_Guide.*`).
+Full page-by-page instructions are in the web dashboard build guide (shared with the dashboard developer).
 
 ---
 
@@ -91,7 +91,7 @@ Full page-by-page instructions are in the web dashboard build guide (`docs/Nomo_
 npm test
 ```
 
-22 tests:
+23 tests:
 
 - Part A3: normalisation and the hash test vectors;
 - Part A6: number status rules, sync lists, correction votes and clamping, tactic group keys, summaries and suggested items;

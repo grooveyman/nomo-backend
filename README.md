@@ -10,7 +10,7 @@ oversee the system.
 - **Contract file:** `GET /v1/openapi.yaml` (also `/v1/openapi.json`)
 - **Database schema diagram:** [docs/DATABASE_SCHEMA.md](docs/DATABASE_SCHEMA.md)
 - **How to use and test it:** [docs/USAGE_AND_TESTING.md](docs/USAGE_AND_TESTING.md)
-- **Build guides for the other developers:** `docs/Nomo_Web_Dashboard_Build_Guide.*` and `docs/Nomo_Mobile_App_Build_Guide.*`
+- **Demo world (sandbox cast and scenes):** [docs/DEMO_WORLD.md](docs/DEMO_WORLD.md)
 - **Hackathon scope, sandbox and phone testing:** [docs/CHALLENGE_SANDBOX_AND_PHONE_TESTING.md](docs/CHALLENGE_SANDBOX_AND_PHONE_TESTING.md)
 
 **Stack:** Node 22, NestJS 11 (Express), TypeORM, PostgreSQL (Neon), class-validator, Swagger/OpenAPI, JWT (HS256), bcrypt.
@@ -98,6 +98,7 @@ src/
     dto.ts                   validated request DTOs and documented response shapes
   shield/                    network plug-in for the hackathon sandbox (MTN, Telecel, AT)
 scripts/e2e.sh               end-to-end test of the whole contract (61 checks)
+scripts/demo-world.mjs       builds and drives the sandbox demo world (docs/DEMO_WORLD.md)
 docs/                        schema diagram, usage and testing, build guides
 ```
 
@@ -136,7 +137,7 @@ npm install
 cp .env.example .env        # set DATABASE_URL (and JWT_SECRET)
 npm run start:dev           # http://localhost:8080, seeds on first start; Swagger at /docs
 
-npm test                    # 22 unit tests: normalisation, hash vectors, status rules, corrections, tactic mapping
+npm test                    # 23 unit tests: normalisation, hash vectors, status rules, corrections, tactic mapping
 BASE_URL=http://localhost:8080 bash scripts/e2e.sh   # 61 end-to-end checks (resets the demo data!)
 ```
 

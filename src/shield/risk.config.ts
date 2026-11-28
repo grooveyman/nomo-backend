@@ -93,6 +93,7 @@ export const RISK = {
       manyRequestsToday: 15,
       requesterRiskyLine: 20,
       scamAskInMessage: 20,
+      receiveWording: 30,
       chargedWithoutAsking: 20,
       trustedPair: -60,
     },

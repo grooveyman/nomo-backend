@@ -54,3 +54,10 @@ pids
 
 # Diagnostic reports (https://nodejs.org/api/report.html)
 report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
+
+# Demo world cast with test PINs and API keys (scripts/demo-world.mjs)
+scripts/demo-world.local.json
+
+# Build guides for the dashboard and app developers (shared outside the repo)
+docs/Nomo_Web_Dashboard_Build_Guide.docx
+docs/Nomo_Mobile_App_Build_Guide.docx

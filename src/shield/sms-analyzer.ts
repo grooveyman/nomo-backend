@@ -22,6 +22,9 @@ export const SCAM_ASKS: Record<string, RegExp> = {
   send_back:
     /\b(send|return|refund|reverse|transfer|pay)\b[^.]{0,25}\b(back|it back|the money)\b|\breversal\b|\bwrong(ly)?\s+(number|transfer|account|person)\b|\bmistaken(ly)?\b|\bby mistake\b|\bin error\b/i,
   share_code: /\b(otp|one[\s-]?time|verification code|security code|the code|code sent|pin|token)\b/i,
+  /** "Approve to receive": approving a request to pay always sends money out, never in. */
+  approve_to_receive:
+    /\b(approve|accept|confirm|authori[sz]e)\b[^.]{0,40}\bto\s+(receive|get|claim|collect)\b|\b(refund|reversal|cash\s?back|prize|winnings)\b[^.]{0,40}\b(approve|accept|confirm|prompt)\b/i,
   approve_prompt: /\b(approve|accept|confirm|authori[sz]e)\b[^.]{0,30}\b(prompt|request|pop[\s-]?up|transaction|payment)\b/i,
   unblock_fee:
     /\b(unblock|blocked|suspend(ed)?|deactivat(e|ed)|restore|frozen|freeze)\b[^.]{0,40}\b(account|wallet|sim|number)\b/i,

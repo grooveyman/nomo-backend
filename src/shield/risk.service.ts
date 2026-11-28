@@ -309,6 +309,7 @@ export class RiskService {
 
     const asks = analyzeText(d.message ?? d.reference).scamAsks.filter((a) => a !== 'urgency');
     if (asks.length) s.add(w.scamAskInMessage, `request text looks like a scam (${asks.join(', ')})`);
+    if (asks.includes('approve_to_receive')) s.add(w.receiveWording, 'asks the customer to approve a payment in order to receive money');
 
     const score = s.value;
     if (score >= RISK.request.rejectAt) return { action: 'reject', score, reasons: s.reasons, message: MESSAGES.requestBlocked };

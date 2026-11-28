@@ -24,6 +24,12 @@ describe('analyzeText', () => {
     );
   });
 
+  it('spots "approve to receive" wording', () => {
+    expect(analyzeText('Approve to receive your refund of GHS 200').scamAsks).toContain('approve_to_receive');
+    expect(analyzeText('Your refund is ready, accept the prompt').scamAsks).toContain('approve_to_receive');
+    expect(analyzeText('Payment for order 1043, Bonsu Kenkey Spot').scamAsks).not.toContain('approve_to_receive');
+  });
+
   it('does not flag an ordinary message', () => {
     const a = analyzeText('See you at church on Sunday, bring the books.');
     expect(a.isCreditClaim).toBe(false);
