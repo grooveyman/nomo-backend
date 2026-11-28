@@ -20,7 +20,7 @@ export const DEFAULT_SCORING_CONFIG = {
   kept_block_report_hours: 24,
   personal_adjustment_limits: { min: -20, max: 20 },
   shared_adjustment_limits: { min: -30, max: 50 },
-  provider_sender_ids: ['MOBILEMONEY', '+233200000099'],
+  provider_sender_ids: ['MOBILEMONEY', 'T-CASH', 'TCASH', 'ATMONEY', 'AIRTELTIGO MONEY', '+233200000099'],
   mobile_money_ussd_prefixes: ['*170', '*110'],
   classifier: {
     fake_alert_phrases: ['you have received', 'received ghs', 'credited', 'cash in', 'transaction id', 'new balance'],
