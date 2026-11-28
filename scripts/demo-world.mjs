@@ -321,4 +321,4 @@ if (!commands[cmd]) {
   log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('*/')[0]);
   process.exit(1);
 }
-commands[cmd]().catch((e) => { console.error('Error:', e.message); process.exit(1); });
+Promise.resolve().then(commands[cmd]).catch((e) => { console.error('Error:', e.message); process.exit(1); });
