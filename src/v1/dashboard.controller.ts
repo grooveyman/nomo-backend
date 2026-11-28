@@ -1,4 +1,4 @@
-import { networkOf } from '../common/phone';
+import { networkOf, networkPatterns } from '../common/phone';
 import { Body, Controller, Get, Header, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -14,7 +14,7 @@ import {
 } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Response } from 'express';
-import { MoreThan, Repository } from 'typeorm';
+import { Repository } from 'typeorm';
 import { Errors } from '../common/errors';
 import { reportableNumber } from '../common/phone';
 import { AuditService } from './audit.service';
@@ -96,9 +96,11 @@ export class DashboardController {
   @Get('numbers')
   @ApiOperation({ summary: 'List numbers', description: 'Filter by `status`, search with `q` (part of a number in any format).' })
   @ApiOkResponse({ type: NumberPageDto })
-  listNumbers(@Query() q: NumbersQuery) {
+  listNumbers(@Query() q: NumbersQuery, @CurrentUser() user: JwtUser) {
     const { p, size } = page(q);
-    return this.numbers.list(q.status, q.q, p, size, q.network);
+    // A telco partner sees only numbers on its own network
+    const network = user.role === 'PARTNER' ? (user.provider ?? '__none__') : q.network;
+    return this.numbers.list(q.status, q.q, p, size, network);
   }
 
   @Get('numbers/:number')
@@ -106,8 +108,10 @@ export class DashboardController {
   @ApiOperation({ summary: 'Number detail', description: 'Counts plus reports, unblocks, appeals and status history.' })
   @ApiOkResponse({ type: NumberDetailDto })
   @ApiNotFoundResponse({ type: ErrorDto })
-  numberDetail(@Param('number') number: string) {
-    return this.numbers.detail(toE164(number));
+  numberDetail(@Param('number') number: string, @CurrentUser() user: JwtUser) {
+    const e164 = toE164(number);
+    if (user.role === 'PARTNER' && networkOf(e164) !== user.provider) throw Errors.notFound('Number');
+    return this.numbers.detail(e164);
   }
 
   @Patch('numbers/:number')
@@ -126,15 +130,18 @@ export class DashboardController {
   /* ---------------- alerts ---------------- */
 
   @Get('alerts')
-  @ApiOperation({ summary: 'Live provider alerts', description: 'Newest first. Poll with `since`. PARTNER users only see alerts for their own provider.' })
+  @ApiOperation({ summary: 'Live provider alerts', description: 'Newest first. Poll with `since`. PARTNER users see alerts for their own customers and for scam numbers on their own network.' })
   @ApiOkResponse({ type: AlertPageDto })
   async listAlerts(@Query() q: AlertsQuery, @CurrentUser() user: JwtUser) {
     const { p, size } = page(q);
-    const where: Record<string, unknown> = {};
-    if (q.since) where.received_at = MoreThan(new Date(q.since));
-    if (user.role === 'PARTNER') where.provider = user.provider ?? '__none__';
-    else if (q.provider) where.provider = q.provider;
-    const [rows, total] = await this.alerts.findAndCount({ where, order: { received_at: 'DESC' }, skip: (p - 1) * size, take: size });
+    const qb = this.alerts.createQueryBuilder('a').orderBy('a.received_at', 'DESC').skip((p - 1) * size).take(size);
+    if (q.since) qb.andWhere('a.received_at > :since', { since: new Date(q.since) });
+    if (user.role === 'PARTNER') {
+      // A telco partner sees attacks on its own customers, and any attack from a scam number on its network
+      const prov = user.provider ?? '__none__';
+      qb.andWhere('(a.provider = :prov OR a.scam_number LIKE ANY(:pats))', { prov, pats: networkPatterns(prov) });
+    } else if (q.provider) qb.andWhere('a.provider = :prov', { prov: q.provider });
+    const [rows, total] = await qb.getManyAndCount();
     return {
       items: rows.map(({ device_id: _d, ...a }) => ({ ...a, scam_network: networkOf(a.scam_number) })),
       total,
@@ -267,14 +274,12 @@ export class DashboardController {
   @Get('appeals')
   @ApiOperation({ summary: 'Review appeals', description: 'Filter by status (OPEN, UPHELD, REJECTED).' })
   @ApiOkResponse({ type: AppealPageDto })
-  async listAppeals(@Query() q: AppealsQuery) {
+  async listAppeals(@Query() q: AppealsQuery, @CurrentUser() user: JwtUser) {
     const { p, size } = page(q);
-    const [items, total] = await this.appeals.findAndCount({
-      where: q.status ? { status: q.status } : {},
-      order: { created_at: 'DESC' },
-      skip: (p - 1) * size,
-      take: size,
-    });
+    const qb = this.appeals.createQueryBuilder('ap').orderBy('ap.created_at', 'DESC').skip((p - 1) * size).take(size);
+    if (q.status) qb.andWhere('ap.status = :status', { status: q.status });
+    if (user.role === 'PARTNER') qb.andWhere('ap.number LIKE ANY(:pats)', { pats: networkPatterns(user.provider ?? '__none__') });
+    const [items, total] = await qb.getManyAndCount();
     return { items, total };
   }
 

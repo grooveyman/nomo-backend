@@ -67,6 +67,7 @@ export class SeedService implements OnApplicationBootstrap {
         await this.seed();
         this.log.log('Seed data loaded (first start)');
       }
+      await this.ensurePartners();
       await this.ensureEnvAdmin();
     } catch (e) {
       this.log.error(`Seeding failed: ${(e as Error).stack}`);
@@ -82,6 +83,20 @@ export class SeedService implements OnApplicationBootstrap {
     await this.seed();
     await this.ensureEnvAdmin();
     await this.numbers.refreshCache();
+  }
+
+  /** One demo login per telco: each sees only its own network's numbers, alerts and reports. */
+  private async ensurePartners() {
+    const users = this.ds.getRepository(User);
+    const partners = [
+      { name: 'MTN Partner', email: 'mtn@demo.momoshield', provider: 'MTN' },
+      { name: 'Telecel Partner', email: 'telecel@demo.momoshield', provider: 'TELECEL' },
+      { name: 'AT Partner', email: 'at@demo.momoshield', provider: 'AIRTELTIGO' },
+    ];
+    for (const u of partners) {
+      if (await users.findOne({ where: { email: u.email } })) continue;
+      await users.insert({ ...u, password_hash: UserAuthService.hash('Partner123!'), role: 'PARTNER' });
+    }
   }
 
   /** Optional private admin from ADMIN_EMAIL / ADMIN_PASSWORD, in addition to the seed users. */
@@ -105,8 +120,8 @@ export class SeedService implements OnApplicationBootstrap {
     await users.insert([
       { name: 'Demo Admin', email: 'admin@demo.momoshield', password_hash: UserAuthService.hash('Admin123!'), role: 'ADMIN', provider: null },
       { name: 'Ama Reviewer', email: 'reviewer@demo.momoshield', password_hash: UserAuthService.hash('Review123!'), role: 'REVIEWER', provider: null },
-      { name: 'MTN Partner', email: 'mtn@demo.momoshield', password_hash: UserAuthService.hash('Partner123!'), role: 'PARTNER', provider: 'MTN' },
     ]);
+    await this.ensurePartners();
 
     const settings = this.ds.getRepository(Setting);
     await settings.save([
