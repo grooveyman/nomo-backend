@@ -303,11 +303,17 @@ export class StatsDto {
 export class NumbersQuery extends PageQuery {
   @ApiPropertyOptional({ enum: NUMBER_STATUSES }) @IsOptional() @IsIn(NUMBER_STATUSES) status?: string;
   @ApiPropertyOptional({ example: '0241', description: 'Part of a number, any format' }) @IsOptional() @IsString() @MaxLength(32) q?: string;
+  @ApiPropertyOptional({ enum: PROVIDERS, description: '(added) Only numbers on this network, from the number prefix' }) @IsOptional() @IsIn(PROVIDERS) network?: string;
+}
+
+export class ExportQuery {
+  @ApiPropertyOptional({ enum: PROVIDERS, description: '(added) Only numbers on this network. PARTNER users always get their own network.' }) @IsOptional() @IsIn(PROVIDERS) network?: string;
 }
 
 export class NumberItemDto {
   @ApiProperty({ example: '+233241234567' }) number: string;
   @ApiProperty({ enum: NUMBER_STATUSES }) status: string;
+  @ApiPropertyOptional({ enum: PROVIDERS, nullable: true, description: '(added) Network of the number, from its prefix' }) network: string | null;
   @ApiProperty({ example: 4 }) report_count: number;
   @ApiProperty({ example: 3 }) distinct_reporters: number;
   @ApiProperty({ example: 0 }) unblock_count: number;
@@ -369,6 +375,7 @@ export class PatchNumberDto {
 }
 
 export class AlertsQuery extends PageQuery {
+  @ApiPropertyOptional({ enum: PROVIDERS, description: '(added) ADMIN/REVIEWER: only alerts from customers of this network. PARTNER users always get their own.' }) @IsOptional() @IsIn(PROVIDERS) provider?: string;
   @ApiPropertyOptional({ format: 'date-time', description: 'Only alerts received after this time (for polling)' }) @IsOptional() @IsISO8601() since?: string;
 }
 

@@ -1,3 +1,4 @@
+import { networkOf } from '../common/phone';
 import { Body, Controller, Get, Header, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -37,6 +38,7 @@ import {
   NumberItemDto,
   NumberPageDto,
   NumbersQuery,
+  ExportQuery,
   PageQuery,
   PatchAppealDto,
   PatchNumberDto,
@@ -96,7 +98,7 @@ export class DashboardController {
   @ApiOkResponse({ type: NumberPageDto })
   listNumbers(@Query() q: NumbersQuery) {
     const { p, size } = page(q);
-    return this.numbers.list(q.status, q.q, p, size);
+    return this.numbers.list(q.status, q.q, p, size, q.network);
   }
 
   @Get('numbers/:number')
@@ -131,9 +133,10 @@ export class DashboardController {
     const where: Record<string, unknown> = {};
     if (q.since) where.received_at = MoreThan(new Date(q.since));
     if (user.role === 'PARTNER') where.provider = user.provider ?? '__none__';
+    else if (q.provider) where.provider = q.provider;
     const [rows, total] = await this.alerts.findAndCount({ where, order: { received_at: 'DESC' }, skip: (p - 1) * size, take: size });
     return {
-      items: rows.map(({ device_id: _d, ...a }) => a),
+      items: rows.map(({ device_id: _d, ...a }) => ({ ...a, scam_network: networkOf(a.scam_number) })),
       total,
     };
   }
@@ -229,15 +232,33 @@ export class DashboardController {
 
   /* ---------------- exports ---------------- */
 
+  @Get('exports/report.xlsx')
+  @ApiProduces('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+  @ApiOperation({
+    summary: '(added) Partner report as a formatted Excel workbook',
+    description: 'Summary by network, confirmed scam numbers and the watch list (reported / under review), with risk scores and scam patterns in plain words. PARTNER users always get their own network. Audited.',
+  })
+  @ApiOkResponse({ description: 'Excel workbook (.xlsx)' })
+  async exportReport(@Query() q: ExportQuery, @CurrentUser() user: JwtUser, @Res() res: Response) {
+    const network = user.role === 'PARTNER' ? (user.provider ?? '__none__') : q.network;
+    const { file, rows } = await this.numbers.partnerReport(network, user.email);
+    await this.audit.record(user.email, 'EXPORT_PARTNER_REPORT', `report${network ? `:${network}` : ''}`, { rows, network: network ?? 'ALL' });
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="nomo-scam-report${network ? `-${network.toLowerCase()}` : ''}-${new Date().toISOString().slice(0, 10)}.xlsx"`);
+    res.send(file);
+  }
+
   @Get('exports/confirmed.csv')
   @ApiProduces('text/csv')
   @Header('Content-Type', 'text/csv; charset=utf-8')
   @ApiOperation({ summary: 'Partner export of confirmed numbers', description: 'CSV header: number,status,distinct_reporters,first_reported_at,last_reported_at,top_reason. Audited.' })
   @ApiOkResponse({ description: 'text/csv', schema: { type: 'string', example: 'number,status,distinct_reporters,first_reported_at,last_reported_at,top_reason\n+233209998887,CONFIRMED,3,…' } })
-  async exportCsv(@CurrentUser() user: JwtUser, @Res() res: Response) {
-    const { csv, rows } = await this.numbers.confirmedCsv();
-    await this.audit.record(user.email, 'EXPORT_CONFIRMED_CSV', 'numbers:CONFIRMED', { rows });
-    res.setHeader('Content-Disposition', `attachment; filename="confirmed-numbers-${new Date().toISOString().slice(0, 10)}.csv"`);
+  async exportCsv(@Query() q: ExportQuery, @CurrentUser() user: JwtUser, @Res() res: Response) {
+    // A telco partner gets the confirmed scam numbers on its own network
+    const network = user.role === 'PARTNER' ? (user.provider ?? '__none__') : q.network;
+    const { csv, rows } = await this.numbers.confirmedCsv(network);
+    await this.audit.record(user.email, 'EXPORT_CONFIRMED_CSV', `numbers:CONFIRMED${network ? `:${network}` : ''}`, { rows, network: network ?? 'ALL' });
+    res.setHeader('Content-Disposition', `attachment; filename="confirmed-numbers${network ? `-${network.toLowerCase()}` : ''}-${new Date().toISOString().slice(0, 10)}.csv"`);
     res.send(csv);
   }
 

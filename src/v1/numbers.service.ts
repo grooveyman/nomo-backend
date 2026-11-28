@@ -1,8 +1,9 @@
+import { buildPartnerReport, PartnerReportRow } from './report-xlsx';
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Errors } from '../common/errors';
-import { msisdnToE164, numberHash } from '../common/phone';
+import { msisdnToE164, numberHash, networkOf, networkPatterns } from '../common/phone';
 import { createHash, randomUUID } from 'crypto';
 import { Appeal, Device, NumberHistory, NumberRow, ReportRow, UnblockRow, t } from './entities';
 import type { NumberStatus } from './enums';
@@ -220,12 +221,16 @@ export class NumbersService implements OnModuleInit, OnModuleDestroy {
          (SELECT MAX(occurred_at) FROM ${t('reports')} WHERE number = $1) AS last_reported_at`,
       [row.number],
     );
-    return { number: row.number, status: row.status, ...counts };
+    return { number: row.number, status: row.status, network: networkOf(row.number), ...counts };
   }
 
-  async list(status: string | undefined, q: string | undefined, page: number, pageSize: number) {
+  async list(status: string | undefined, q: string | undefined, page: number, pageSize: number, network?: string) {
     const where: string[] = [];
     const params: unknown[] = [];
+    if (network) {
+      params.push(networkPatterns(network));
+      where.push(`n.number LIKE ANY($${params.length})`);
+    }
     if (status) {
       params.push(status);
       where.push(`n.status = $${params.length}`);
@@ -255,7 +260,7 @@ export class NumbersService implements OnModuleInit, OnModuleDestroy {
        LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params,
     );
-    return { items, total };
+    return { items: items.map((i: any) => ({ ...i, network: networkOf(i.number) })), total };
   }
 
   async detail(number: string) {
@@ -294,19 +299,89 @@ export class NumbersService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async confirmedCsv(): Promise<{ csv: string; rows: number }> {
+  /** Rows for partner exports: numbers in the given statuses, optionally on one network. */
+  async exportRows(statuses: string[], network?: string): Promise<PartnerReportRow[]> {
+    const params: unknown[] = [statuses];
+    let netWhere = '';
+    if (network) {
+      params.push(networkPatterns(network));
+      netWhere = ' AND n.number LIKE ANY($2)';
+    }
     const rows: any[] = await this.numbers.query(
       `SELECT n.number, n.status,
          (SELECT COUNT(DISTINCT device_id) FROM ${t('reports')} r WHERE r.number = n.number)::int AS distinct_reporters,
+         (SELECT COUNT(*) FROM ${t('reports')} r WHERE r.number = n.number)::int AS report_count,
+         (SELECT MAX(score) FROM ${t('reports')} r WHERE r.number = n.number) AS max_score,
          (SELECT MIN(occurred_at) FROM ${t('reports')} r WHERE r.number = n.number) AS first_reported_at,
          (SELECT MAX(occurred_at) FROM ${t('reports')} r WHERE r.number = n.number) AS last_reported_at,
-         (SELECT reason FROM ${t('reports')} r WHERE r.number = n.number GROUP BY reason ORDER BY COUNT(*) DESC, reason LIMIT 1) AS top_reason
-       FROM ${t('numbers')} n WHERE n.status = 'CONFIRMED' ORDER BY last_reported_at DESC NULLS LAST`,
+         (SELECT reason FROM ${t('reports')} r WHERE r.number = n.number GROUP BY reason ORDER BY COUNT(*) DESC, reason LIMIT 1) AS top_reason,
+         (SELECT signature FROM ${t('reports')} r WHERE r.number = n.number AND signature IS NOT NULL AND signature <> ''
+            GROUP BY signature ORDER BY COUNT(*) DESC, signature LIMIT 1) AS top_signature
+       FROM ${t('numbers')} n WHERE n.status = ANY($1)${netWhere} ORDER BY last_reported_at DESC NULLS LAST`,
+      params,
     );
-    const iso = (d: Date | null) => (d ? new Date(d).toISOString().replace(/\.\d{3}Z$/, 'Z') : '');
-    const lines = rows.map((r) =>
-      [r.number, r.status, r.distinct_reporters, iso(r.first_reported_at), iso(r.last_reported_at), r.top_reason ?? ''].join(','),
-    );
-    return { csv: ['number,status,distinct_reporters,first_reported_at,last_reported_at,top_reason', ...lines].join('\n') + '\n', rows: rows.length };
+    return rows.map((r) => ({
+      number: r.number,
+      status: r.status,
+      network: networkOf(r.number),
+      report_count: r.report_count,
+      distinct_reporters: r.distinct_reporters,
+      max_score: r.max_score === null || r.max_score === undefined ? null : Number(r.max_score),
+      first_reported_at: r.first_reported_at,
+      last_reported_at: r.last_reported_at,
+      top_reason: r.top_reason,
+      top_pattern: signatureInWords(r.top_signature),
+    }));
   }
+
+  /**
+   * Partner export of CONFIRMED numbers. The first six columns are the Part A5 contract; network, report_count,
+   * max_score and top_pattern are added at the end (non-breaking) so a telco can act on its own lines.
+   */
+  async confirmedCsv(network?: string): Promise<{ csv: string; rows: number }> {
+    const rows = await this.exportRows(['CONFIRMED'], network);
+    const iso = (d: Date | null) => (d ? new Date(d).toISOString().replace(/\.\d{3}Z$/, 'Z') : '');
+    const cell = (v: unknown) => {
+      const s = v === null || v === undefined ? '' : String(v);
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const lines = rows.map((r) =>
+      [
+        r.number, r.status, r.distinct_reporters, iso(r.first_reported_at), iso(r.last_reported_at), r.top_reason ?? '',
+        r.network ?? '', r.report_count, r.max_score ?? '', r.top_pattern,
+      ].map(cell).join(','),
+    );
+    const header = 'number,status,distinct_reporters,first_reported_at,last_reported_at,top_reason,network,report_count,max_score,top_pattern';
+    return { csv: [header, ...lines].join('\n') + '\n', rows: rows.length };
+  }
+
+  /** (added) Branded Excel report for telco partners: summary, confirmed numbers and watch list. */
+  async partnerReport(network: string | undefined, generatedBy: string): Promise<{ file: Buffer; rows: number }> {
+    const [confirmed, watch] = await Promise.all([
+      this.exportRows(['CONFIRMED'], network),
+      this.exportRows(['REPORTED', 'UNDER_REVIEW'], network),
+    ]);
+    const file = await buildPartnerReport({ confirmed, watch, network: network ?? null, generatedBy, generatedAt: new Date() });
+    return { file, rows: confirmed.length + watch.length };
+  }
+}
+
+const ITEM_WORDS: Record<string, string> = {
+  BAIT_FAKE_ALERT: 'Fake credit alert',
+  BAIT_SMISHING: 'Scam SMS',
+  CALLER_UNFAMILIAR: 'Unknown caller',
+  CALLER_HIDDEN: 'Hidden number',
+  CALLER_LINKED_BAIT: 'Caller linked to the SMS',
+  CALLER_REPORTED: 'Reported number',
+  ACTION_MENU_DURING_CALL: 'Opened MoMo menu on the call',
+  ACTION_AUTH_AFTER_CALL: 'Code or payment just after the call',
+  ACTION_AUTH_DURING_CALL: 'Code or payment during the call',
+  MOD_FAMILIAR: 'Familiar caller',
+  MOD_USER_STARTED: 'User started the payment',
+};
+
+/** "BAIT_FAKE_ALERT>CALLER_UNFAMILIAR" -> "Fake credit alert > Unknown caller" (Part D2 labels). */
+export function signatureInWords(sig: string | null | undefined): string {
+  if (!sig) return '';
+  return sig.split('>').map((i) => ITEM_WORDS[i] ?? i).join(' > ');
 }

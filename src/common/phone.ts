@@ -70,3 +70,25 @@ export function msisdnToE164(raw: unknown): string | null {
   if (!d || !/^233\d{9}$/.test(d)) return null;
   return '+' + d;
 }
+
+/** Ghana mobile prefixes by network (after +233). Ported numbers keep their original prefix, so this is a best guess. */
+export const NETWORK_PREFIXES: Record<'MTN' | 'TELECEL' | 'AIRTELTIGO', string[]> = {
+  MTN: ['24', '25', '53', '54', '55', '59'],
+  TELECEL: ['20', '50'],
+  AIRTELTIGO: ['26', '27', '56', '57'],
+};
+
+/** The network a Ghana E.164 number belongs to, from its prefix; null when unknown or not Ghanaian. */
+export function networkOf(e164: string | null | undefined): 'MTN' | 'TELECEL' | 'AIRTELTIGO' | null {
+  const m = /^\+233(\d{2})\d{7}$/.exec(e164 ?? '');
+  if (!m) return null;
+  for (const [net, prefixes] of Object.entries(NETWORK_PREFIXES)) {
+    if (prefixes.includes(m[1])) return net as 'MTN' | 'TELECEL' | 'AIRTELTIGO';
+  }
+  return null;
+}
+
+/** LIKE patterns for a network, for SQL `number LIKE ANY($n)`. */
+export function networkPatterns(network: string): string[] {
+  return (NETWORK_PREFIXES[network as keyof typeof NETWORK_PREFIXES] ?? []).map((p) => `+233${p}%`);
+}
