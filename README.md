@@ -1,98 +1,91 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# MoMo Shield API
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+**Spot the scam, warn the user, signal the provider, learn the trick.**
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+MoMo Shield protects mobile money users from authorised push payment scams, where the real account holder
+is tricked into sending money themselves (fake "money received" texts, "send it back", "approve this
+prompt", "share the code"). It plugs into the networks at the moments that matter, combines signals into an
+explainable risk score, and answers `allow`, `warn`, `delay` or `reject`. The network stays in control: it
+applies the answer.
 
-## Description
+Built with NestJS, TypeORM and PostgreSQL (Neon).
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+## How it works
 
-## Project setup
+| Step | What happens | Where |
+| --- | --- | --- |
+| 1. Know who's calling | Call and payment history decide whether a caller or payee is a stranger | `call.connect`, `payment.authorize` (`onCallWith`, `paymentsToThisPayeeBefore`) |
+| 2. Check the money arrived | "Money received" texts are checked against the official sender ID, real credits (`payment.receive` / `payment.completed`) and the last known balance | `sms.deliver` |
+| 3–4. Watch the moment, spot the ask | Scam asks in texts and payment references: send back, share code, approve prompt, unblock fee, prize | `sms.deliver`, `payment.request`, `menu.open` |
+| 5. Combine signals | Weighted, explainable score. No single signal reaches a threshold alone | `src/shield/risk.config.ts` |
+| 6–8. Warn, signal, let the user decide | `warn` carries the question *"Is someone on the phone telling you to do this?"* (Continue / Cancel); `delay` is the pause; `reject` for confirmed scam numbers | plug-in answers |
+| 9. Report with consent | Only the scam pattern and the scammer's number are stored; reporters are counted by one-way hash | `POST /reports` |
+| 10. Learn new tricks | Reports are grouped into patterns by scam type, channel and ask; an analyst approves them | `/intel/patterns` |
+| 11. Update everyone | Flagged/blocked numbers, wallets and approved patterns, for every network and app | `GET /intel/feed` |
+| 12. Keep improving | Warning outcomes, complaints and "this warning was wrong" feedback; false alarms mark the pair as trusted | events + `POST /feedback` |
 
-```bash
-$ npm install
+### Privacy
+
+- Customer numbers are never stored in clear text, only as HMAC pseudonyms (`HASH_SECRET`).
+- Report text is scrubbed of phone numbers and e-mail addresses before storage.
+- Nothing is stored from a report without `consent: true`.
+- Wrongly flagged numbers can be cleared by an analyst (`level: "cleared"`), which also resets their report count.
+
+## API
+
+### Network plug-in
+
+```
+POST /plugin/:hook          e.g. /plugin/payment.authorize
+POST /plugin                hook name in the body (hook / event / type)
 ```
 
-## Compile and run the project
+Decision hooks: `call.connect`, `sms.deliver`, `payment.authorize`, `payment.request`, `menu.open`.
+Events: `payment.receive`, `payment.completed`, `payment.warning_shown`, `payment.cancelled_after_warning`,
+`complaint.opened`, `call.ended`.
 
-```bash
-# development
-$ npm run start
+Answer:
 
-# watch mode
-$ npm run start:dev
-
-# production mode
-$ npm run start:prod
+```json
+{
+  "decision": "delay",
+  "message": "Paused for your safety. Is someone on the phone telling you to do this? ...",
+  "delayMinutes": 15,
+  "score": 100,
+  "reasons": ["+25 on a call with someone they have no history with", "+30 received an unverified \"money received\" text in the last 30 min", "..."],
+  "decisionId": "..."
+}
 ```
 
-## Run tests
+Field names are read tolerantly (see `src/common/extract.ts`); adjust the key lists there to match the
+sandbox's exact payloads.
+
+### Customers, analysts and metrics
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/reports` | Consented scam report |
+| POST | `/feedback` | `{ decisionId, verdict: "false_alarm" \| "was_scam" }` |
+| POST | `/preferences` | `{ msisdn, blockOptIn }` |
+| GET | `/intel/feed?since=ISO` | Updates for networks and apps |
+| GET | `/intel/patterns?status=candidate` | Analyst queue (admin) |
+| POST | `/intel/patterns/:id/approve` / `reject` | Analyst review (admin) |
+| GET / POST | `/intel/watchlist` | List, flag, block or clear numbers and wallets (admin) |
+| GET | `/decisions?limit=50` | Recent decisions with reasons (admin) |
+| GET | `/stats` | Interventions, outcomes and false-alarm rate |
+
+Admin endpoints need the `x-api-key` header when `ADMIN_API_KEY` is set.
+
+## Run locally
 
 ```bash
-# unit tests
-$ npm run test
-
-# e2e tests
-$ npm run test:e2e
-
-# test coverage
-$ npm run test:cov
+npm install
+cp .env.example .env   # set DATABASE_URL, and DB_SYNCHRONIZE=true for first run
+npm run start:dev
+npm test
 ```
 
-## Deployment
+## Deploy on Render
 
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
-
-```bash
-$ npm install -g @nestjs/mau
-$ mau deploy
-```
-
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
-
-## Resources
-
-Check out a few resources that may come in handy when working with NestJS:
-
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
-
-## Support
-
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
-
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+`render.yaml` defines the web service. Set `DATABASE_URL` (and optionally `ADMIN_API_KEY`, `PLUGIN_SECRET`) in
+the Render dashboard, then point each network's plug-in in the sandbox at `https://<your-service>.onrender.com/plugin`.

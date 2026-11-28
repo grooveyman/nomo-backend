@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: nomo-backend
+    runtime: node
+    plan: free
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm run start:prod
+    healthCheckPath: /
+    envVars:
+      - key: NODE_VERSION
+        value: 22.13.0
+      - key: DATABASE_URL
+        sync: false
+      - key: DB_SYNCHRONIZE
+        value: "true"
+      - key: HASH_SECRET
+        generateValue: true
+      - key: ADMIN_API_KEY
+        sync: false
+      - key: PLUGIN_SECRET
+        sync: false
