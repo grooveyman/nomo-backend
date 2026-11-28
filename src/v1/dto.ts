@@ -121,6 +121,11 @@ export class ReportDto {
   @ApiPropertyOptional({ ...SIG, nullable: true, type: String }) @IsOptional() @IsString() @MaxLength(400) signature?: string | null;
   @ApiPropertyOptional({ nullable: true, type: Number, example: 160 }) @IsOptional() @Type(() => Number) @IsInt() score?: number | null;
   @ApiPropertyOptional({ enum: LEVELS, nullable: true }) @IsOptional() @IsIn(LEVELS) level?: string | null;
+  @ApiPropertyOptional({ nullable: true, type: String, maxLength: 200, example: 'Said he was from the lottery board', description: '(added) What happened, typed by the user when reason is OTHER' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  note?: string | null;
   @ApiProperty(TIME) @IsISO8601() occurred_at: string;
 }
 
@@ -320,6 +325,7 @@ export class NumberReportItemDto {
   @ApiProperty({ enum: REPORT_REASONS }) reason: string;
   @ApiPropertyOptional({ nullable: true, type: String }) signature: string | null;
   @ApiPropertyOptional({ enum: LEVELS, nullable: true }) level: string | null;
+  @ApiPropertyOptional({ nullable: true, type: String, description: '(added) free text for reason OTHER' }) note: string | null;
   @ApiProperty({ format: 'date-time' }) occurred_at: string;
   @ApiProperty({ example: '7b0c1d2e', description: 'First 8 characters of the device id' }) device_id: string;
 }

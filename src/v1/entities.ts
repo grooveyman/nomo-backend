@@ -66,6 +66,8 @@ export class ReportRow {
   @Column({ type: 'varchar', nullable: true }) signature: string | null;
   @Column({ type: 'int', nullable: true }) score: number | null;
   @Column({ type: 'varchar', nullable: true }) level: string | null;
+  /** (added) free text when reason is OTHER, typed by the user (no personal data) */
+  @Column({ type: 'varchar', length: 200, nullable: true }) note: string | null;
   @Column(ts) occurred_at: Date;
   @Column(ts) received_at: Date;
   /** (added) the response first returned, replayed for duplicate client ids */

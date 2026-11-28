@@ -275,6 +275,7 @@ export class NumbersService implements OnModuleInit, OnModuleDestroy {
         reason: r.reason,
         signature: r.signature,
         level: r.level,
+        note: r.note ?? null,
         occurred_at: r.occurred_at,
         device_id: r.device_id.slice(0, 8),
       })),

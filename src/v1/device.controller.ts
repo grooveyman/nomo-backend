@@ -160,6 +160,7 @@ export class DeviceEventsController {
           signature: dto.signature ?? null,
           score: dto.score ?? null,
           level: dto.level ?? null,
+          note: dto.note?.trim() || null,
           occurred_at: at(dto.occurred_at),
           received_at: new Date(),
           result: null,
